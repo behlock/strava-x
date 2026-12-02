@@ -36,10 +36,10 @@ const request = (accept = 'application/json') =>
       accessToken: 'token',
     }),
   })
-function syncRoute(getActivityVersion = async () => null) {
+function syncRoute(getActivityVersionInfo = async () => null) {
   return loadTs('src/app/api/activities/sync/route.ts', {
     '@/lib/api': api,
-    '@/lib/activity-sync-db': { getActivityVersion },
+    '@/lib/activity-sync-db': { getActivityVersionInfo },
     '@/lib/sharing-db': {
       ensureShare: async () => ({ ...row }),
       shareState: (r) => ({ athleteId: r.athlete_id, slug: r.slug, revision: r.revision, fingerprint: r.fingerprint }),
@@ -53,11 +53,68 @@ test('sync records the change version before downloading, so concurrent webhook 
     version = '123:5'
     return Response.json(new URL(url).searchParams.get('page') === '1' ? [item(1)] : [])
   })
-  const result = await decoded(await syncRoute(async () => version)(request()))
+  const result = await decoded(await syncRoute(async () => ({ version, fullSyncVersion: '0' }))(request()))
   assert.equal(result.sync.version, '123:4')
   assert.ok(result.sync.syncedAt <= Date.now())
   assert.equal(result.sync.fingerprint, result.snapshot.fingerprint)
   assert.equal(version, '123:5')
+})
+
+test('incremental sync needs a cache past the last non-create change and fetches late uploads by ID', async (t) => {
+  const urls = []
+  t.mock.method(globalThis, 'fetch', async (url) => {
+    const parsed = new URL(url)
+    urls.push(parsed)
+    if (parsed.pathname.endsWith('/activities/8'))
+      return Response.json({ ...item(8), start_date: '2020-01-01T00:00:00Z' })
+    if (parsed.pathname.endsWith('/activities/9')) return new Response(null, { status: 404 })
+    return Response.json(parsed.searchParams.get('page') === '1' ? [item(1)] : [])
+  })
+  const route = (fullSyncVersion, created = ['1', '8', '9']) =>
+    loadTs('src/app/api/activities/sync/route.ts', {
+      '@/lib/api': api,
+      '@/lib/activity-sync-db': {
+        getActivityVersionInfo: async () => ({ version: '123:6', fullSyncVersion }),
+        createdActivitiesSince: async (_id, since) => (assert.equal(since, '5'), created),
+      },
+      '@/lib/sharing-db': {
+        ensureShare: async () => ({ ...row }),
+        shareState: (r) => ({
+          athleteId: r.athlete_id,
+          slug: r.slug,
+          revision: r.revision,
+          fingerprint: r.fingerprint,
+        }),
+      },
+    }).POST
+  const after = 1790000000
+  const body = (since) =>
+    new Request('http://localhost/api/activities/sync', {
+      method: 'POST',
+      body: JSON.stringify({ accessToken: 'token', after, since }),
+    })
+  const pages = () => urls.filter((url) => url.searchParams.has('page'))
+  const incremental = await decoded(await route('5')(body('123:5')))
+  assert.equal(incremental.incremental, true)
+  assert.equal(incremental.snapshot, null, 'a partial library never gets a publication proof')
+  assert.deepEqual(incremental.activities.map((activity) => activity.id).sort(), ['strava-1', 'strava-8'])
+  assert.ok(pages().every((url) => url.searchParams.get('after') === String(after)))
+  assert.deepEqual(
+    urls.filter((url) => !url.searchParams.has('page')).map((url) => url.pathname.split('/').at(-1)),
+    ['8', '9'],
+  )
+  const tooMany = Array.from({ length: 51 }, (_, i) => String(i))
+  for (const [fullSyncVersion, since, created] of [
+    ['6', '123:5', undefined],
+    ['5', 'poll:5', undefined],
+    ['5', '123:5', tooMany],
+  ]) {
+    urls.length = 0
+    const full = await decoded(await route(fullSyncVersion, created)(body(since)))
+    assert.equal(full.incremental, false)
+    assert.ok(full.snapshot)
+    assert.ok(pages().length && pages().every((url) => !url.searchParams.has('after')))
+  }
 })
 async function decoded(response) {
   return response.json()
@@ -272,7 +329,7 @@ test('missing sharing tables do not block personal sync or issue a publishable p
   )
   const { POST } = loadTs('src/app/api/activities/sync/route.ts', {
     '@/lib/api': api,
-    '@/lib/activity-sync-db': { getActivityVersion: async () => null },
+    '@/lib/activity-sync-db': { getActivityVersionInfo: async () => null },
     '@/lib/sharing-db': {
       ensureShare: async () => {
         throw Object.assign(new Error('relation map_shares does not exist'), { code: '42P01' })
@@ -298,7 +355,7 @@ test('failed personal sync without a sharing database still returns no partial l
   )
   const { POST } = loadTs('src/app/api/activities/sync/route.ts', {
     '@/lib/api': api,
-    '@/lib/activity-sync-db': { getActivityVersion: async () => null },
+    '@/lib/activity-sync-db': { getActivityVersionInfo: async () => null },
     '@/lib/sharing-db': {
       ensureShare: async () => {
         throw new Error('database unavailable')
@@ -336,7 +393,7 @@ test('sharing preparation failures preserve the complete personal library withou
   ]) {
     const { POST } = loadTs('src/app/api/activities/sync/route.ts', {
       '@/lib/api': api,
-      '@/lib/activity-sync-db': { getActivityVersion: async () => null },
+      '@/lib/activity-sync-db': { getActivityVersionInfo: async () => null },
       '@/lib/sharing-db': {
         ensureShare: async () => row,
         shareState: (r) => ({ athleteId: r.athlete_id, slug: r.slug, revision: r.revision }),
@@ -438,9 +495,9 @@ test('sync carries exact Strava int64 identities through verification, imports, 
   const POST = loadTs('src/app/api/activities/sync/route.ts', {
     '@/lib/api': { ...api, authenticateAthlete },
     '@/lib/activity-sync-db': {
-      getActivityVersion: async (id) => {
+      getActivityVersionInfo: async (id) => {
         assert.equal(id, athleteId)
-        return 'poll:1'
+        return { version: 'poll:1', fullSyncVersion: '0' }
       },
     },
     '@/lib/sharing-db': {

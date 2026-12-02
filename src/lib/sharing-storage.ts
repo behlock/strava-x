@@ -17,6 +17,16 @@ export async function writePrivateSnapshot(athleteId: string, body: string): Pro
   })
   return result.pathname
 }
+export async function writePrivateThumbnail(athleteId: string, svg: string): Promise<string> {
+  const result = await put(`thumbnails/${athleteId}/${randomUUID()}.svg`, svg, {
+    access: 'private',
+    token: privateToken(),
+    addRandomSuffix: false,
+    allowOverwrite: false,
+    contentType: 'image/svg+xml',
+  })
+  return result.pathname
+}
 export async function readPrivateSnapshot(pathname: string, abortSignal?: AbortSignal) {
   return get(pathname, { access: 'private', token: privateToken(), abortSignal })
 }

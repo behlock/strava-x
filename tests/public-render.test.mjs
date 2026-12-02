@@ -23,6 +23,7 @@ function server({
   payload = { version: 1, activities: [route(5)] },
   onRead = () => {},
   readRow = async () => row,
+  mocks = {},
 } = {}) {
   let reads = 0
   const { servePublicRender } = loadTs('src/lib/public-render-server.ts', {
@@ -35,6 +36,7 @@ function server({
         return { statusCode: 200, stream: new Blob([JSON.stringify(payload)]).stream() }
       },
     },
+    ...mocks,
   })
   return {
     serve: (query = 'view=render') => servePublicRender('owner', new URLSearchParams(query)),
@@ -102,6 +104,29 @@ test('tiles retain route metadata, reject invalid coordinates and cannot serve o
   assert.equal(tile.layers.routes.feature(0).properties.id, 'one')
   assert.equal(tile.layers.routes.feature(0).properties.type, 'running')
 })
+test('repeat tiles skip geojson-vt; the index rebuilds only after 256 newly generated tiles', async () => {
+  const { default: geojsonvt } = await import('geojson-vt')
+  let builds = 0,
+    generated = 0
+  const counting = (data, options) => {
+    builds++
+    const index = geojsonvt(data, options)
+    return { getTile: (...args) => (generated++, index.getTile(...args)) }
+  }
+  const s = server({ mocks: { 'geojson-vt': { __esModule: true, default: counting } } })
+  const response = await s.serve('tile=12/2046/1362')
+  assert.equal(response.status, 200)
+  const first = new Uint8Array(await response.arrayBuffer())
+  assert.ok(first.byteLength > 0)
+  for (let i = 0; i < 300; i++) await s.serve('tile=12/2046/1362')
+  assert.deepEqual(new Uint8Array(await (await s.serve('tile=12/2046/1362')).arrayBuffer()), first)
+  assert.equal(generated, 1)
+  assert.equal(builds, 1)
+  for (let x = 0; x < 256; x++) await s.serve(`tile=16/${x}/0`)
+  assert.equal(generated, 257)
+  assert.equal(builds, 2)
+  assert.equal(s.reads(), 1)
+})
 
 test('large manifests bind full precision comparisons to the same published revision as the tiles', async () => {
   let live = row
@@ -165,4 +190,35 @@ test('thumbnail preparation bounds concurrent downloads while cached previews st
   assert.equal((await servePublicRender('cached', query)).status, 200)
   releases.forEach((release) => release())
   assert.ok((await Promise.all(inFlight)).every((response) => response.status === 200))
+})
+
+test('pre-rendered thumbnails skip snapshot downloads, retheme for dark mode, and use one DB read when cached', async () => {
+  let dbReads = 0
+  const blobReads = []
+  const lightSvg = '<svg><g stroke="#555555"><path d="M0,0L1,1"/></g></svg>'
+  const { servePublicRender } = loadTs('src/lib/public-render-server.ts', {
+    './sharing-db': {
+      findShareBySlug: async () => {
+        dbReads++
+        return { ...row, thumbnail_path: 'thumbnails/1/abc.svg' }
+      },
+    },
+    './local-map': { loadLocalMap: async () => null },
+    './sharing-storage': {
+      readPrivateSnapshot: async (path) => {
+        blobReads.push(path)
+        return { statusCode: 200, stream: new Blob([lightSvg]).stream() }
+      },
+    },
+  })
+  const first = await servePublicRender('owner', new URLSearchParams('view=thumbnail&theme=dark'))
+  assert.equal(first.status, 200)
+  assert.match(await first.text(), /stroke="#C2C2C2"/)
+  assert.deepEqual(blobReads, ['thumbnails/1/abc.svg'])
+  assert.equal(dbReads, 2, 'cold storage read checks live access before and after I/O')
+  const second = await servePublicRender('owner', new URLSearchParams('view=thumbnail&theme=light'))
+  assert.equal(second.status, 200)
+  assert.match(await second.text(), /stroke="#555555"/)
+  assert.equal(blobReads.length, 1, 'warm thumbnail cache reuses SVG without another blob read')
+  assert.equal(dbReads, 3, 'warm cache hit needs only one live access DB check')
 })

@@ -1,6 +1,6 @@
 import { type NextRequest, NextResponse } from 'next/server'
 import { authenticateAthlete, enforceRateLimit, isAccessToken, jsonError, readJsonBody } from '@/lib/api'
-import { getActivityVersion } from '@/lib/activity-sync-db'
+import { getActivityVersionInfo } from '@/lib/activity-sync-db'
 import { webhookSubscriptionId } from '@/lib/strava-webhook-config'
 import { athleteIdForJson } from '@/lib/strava-id'
 
@@ -13,9 +13,13 @@ export async function POST(req: NextRequest) {
   if (!isAccessToken(body?.accessToken)) return jsonError('missing_access_token')
   const auth = await authenticateAthlete(body.accessToken)
   if (!auth.ok) return jsonError(auth.error, auth.status)
+  const webhooksActive = webhookSubscriptionId() !== null
   let version: string | null = null
+  let fullSyncVersion: string | undefined
   try {
-    version = await getActivityVersion(auth.athlete.athleteId)
+    const info = await getActivityVersionInfo(auth.athlete.athleteId)
+    version = info.version
+    if (webhooksActive) fullSyncVersion = info.fullSyncVersion
   } catch {
     // Missing tracking metadata must trigger a sync, never validate a stale cache.
   }
@@ -23,7 +27,8 @@ export async function POST(req: NextRequest) {
     athleteIdForJson({
       athleteId: auth.athlete.athleteId,
       version,
-      webhooksActive: webhookSubscriptionId() !== null,
+      webhooksActive,
+      ...(fullSyncVersion !== undefined ? { fullSyncVersion } : {}),
     }),
     { headers: { 'Cache-Control': 'private, no-store' } },
   )

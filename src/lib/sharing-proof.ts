@@ -1,7 +1,9 @@
 import { createHash, createHmac, timingSafeEqual } from 'node:crypto'
 
+// Optional SHARING_SIGNING_SECRET keeps proofs valid across Strava secret rotations. It must be
+// identical on every instance; changing it voids outstanding proofs (10 minute TTL, re-sync fixes).
 function secret(): string {
-  const key = process.env.STRAVA_CLIENT_SECRET
+  const key = process.env.SHARING_SIGNING_SECRET || process.env.STRAVA_CLIENT_SECRET
   if (!key) throw new Error('sharing_not_configured')
   return key
 }

@@ -41,6 +41,8 @@ interface ActivityMapProps {
   ownRoutes?: ActivityFeatureCollection
   comparisonPaletteId?: ComparisonPaletteId
   highlightedActivityId: string | null
+  /** Computed from activities, not `data`: tiled public maps pass an empty FeatureCollection. */
+  hasVisibleHighlight: boolean
   typeFilter: string[]
   /** Unix ms timestamp; `null` disables the date filter. */
   dateCutoff: number | null
@@ -94,6 +96,7 @@ export const ActivityMap = memo(function ActivityMap({
   ownRoutes,
   comparisonPaletteId = DEFAULT_COMPARISON_PALETTE,
   highlightedActivityId,
+  hasVisibleHighlight,
   typeFilter,
   dateCutoff,
   hoverType,
@@ -126,18 +129,6 @@ export const ActivityMap = memo(function ActivityMap({
   // Direct gestures and explicit navigation both take precedence over initial framing.
   const hasUserMovedRef = useRef(false)
   const initialBoundsRef = useRef(initialBounds)
-
-  const hasVisibleHighlight = useMemo(
-    () =>
-      data.features.some(
-        ({ properties: p }) =>
-          p.id === highlightedActivityId &&
-          typeFilter.includes(p.type) &&
-          (dateCutoff === null || p.dateTs <= dateCutoff) &&
-          (!hoverType || p.type === hoverType),
-      ),
-    [data, highlightedActivityId, typeFilter, dateCutoff, hoverType],
-  )
 
   const frameInitialBounds = useCallback(() => {
     const bounds = initialBoundsRef.current

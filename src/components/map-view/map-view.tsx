@@ -3,7 +3,7 @@
 import { type ReactNode, startTransition, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import dynamic from 'next/dynamic'
 
-import { ACTIVITY_TYPES, type Activity } from '@/models/activity'
+import { ACTIVITY_TYPES, type Activity, type ActivityFeatureCollection } from '@/models/activity'
 import type { LngLat } from '@/models/map'
 import { activitiesToGeoData } from '@/lib/activities'
 import type { ComparisonFilters } from '@/lib/comparison-filters'
@@ -51,6 +51,7 @@ interface MapViewProps {
   onComparisonRetry?: () => void
 }
 
+const EMPTY_GEO_DATA: ActivityFeatureCollection = { type: 'FeatureCollection', features: [] }
 const DESKTOP_PADDING = { top: 80, bottom: 80, left: 100, right: 80 }
 const MOBILE_PADDING_TOP = 80
 const MOBILE_MAX_BOTTOM_RATIO = 0.4
@@ -155,7 +156,24 @@ export function MapView({
     savePosition,
   } = usePersistedMapPosition(allActivities, mode, preferBusiestArea)
 
-  const allGeoData = useMemo(() => activitiesToGeoData(allActivities), [allActivities])
+  // Vector-tiled public maps render directly from MVT tiles, so skip building a GeoJSON FeatureCollection.
+  const allGeoData = useMemo(
+    () => (publicTiles ? EMPTY_GEO_DATA : activitiesToGeoData(allActivities)),
+    [allActivities, publicTiles],
+  )
+  const hasVisibleHighlight = useMemo(
+    () =>
+      Boolean(
+        highlightedActivityId &&
+        activities.some(
+          (activity) =>
+            activity.id === highlightedActivityId &&
+            Boolean(activity.feature) &&
+            (!hoveredFilterType || activity.type === hoveredFilterType),
+        ),
+      ),
+    [activities, highlightedActivityId, hoveredFilterType],
+  )
 
   const handleActivityClick = useCallback(
     (activity: Activity) => {
@@ -317,6 +335,7 @@ export function MapView({
         comparisonVisible={commonRoutes?.status === 'ready'}
         comparisonPaletteId={comparisonAppearance?.paletteId}
         highlightedActivityId={highlightedActivityId}
+        hasVisibleHighlight={hasVisibleHighlight}
         typeFilter={selectedActivityTypes}
         dateCutoff={cutoffTime}
         hoverType={hoveredFilterType}

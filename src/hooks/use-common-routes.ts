@@ -28,17 +28,18 @@ export function useCommonRoutes(
   filters?: ComparisonFilters,
   prewarm = false,
   loadFull?: () => Promise<Activity[]>,
+  connected = true,
 ) {
   const fullLibrary = useRef<Activity[] | null>(null)
   const client = useRef<ReturnType<typeof createRouteComparisonClient> | null>(null)
   const [prepared, setPrepared] = useState(false)
   useEffect(() => {
-    if (!prewarm || !activities?.length) return
+    if (!connected || !prewarm || !activities?.length) return
     const timer = setTimeout(() => {
       if (document.visibilityState === 'visible') setPrepared(true)
     }, 1500)
     return () => clearTimeout(timer)
-  }, [prewarm, activities])
+  }, [connected, prewarm, activities])
   useEffect(() => {
     fullLibrary.current = null
   }, [activities, loadFull])
@@ -55,16 +56,32 @@ export function useCommonRoutes(
   const filterKey = comparisonFilterKey(filters)
   const [previousActivities, setPreviousActivities] = useState(activities)
   const [previousFilterKey, setPreviousFilterKey] = useState(filterKey)
+  const [previousConnected, setPreviousConnected] = useState(connected)
   const [enabled, setEnabled] = useState(false)
   const [state, setState] = useState<CommonRoutesState>({ status: 'loading' })
+  if (previousConnected !== connected) {
+    setPreviousConnected(connected)
+    if (!connected) {
+      setEnabled(false)
+      setPrepared(false)
+      setOwnLibrary(null)
+      setState({ status: 'loading' })
+    }
+  }
+  useEffect(() => {
+    if (!connected) {
+      client.current?.dispose()
+      client.current = null
+    }
+  }, [connected])
   if (previousFilterKey !== filterKey || previousActivities !== activities) {
     setPreviousActivities(activities)
     setPreviousFilterKey(filterKey)
     setState({ status: 'loading' })
   }
   const toggle = useCallback(() => {
-    // Keep completed geometry for quick off/on toggles. The parent remounts this
-    // hook on logout or navigation, so results never survive the session/map.
+    // Keep completed geometry for quick off/on toggles. Logging out or
+    // navigating clears session/map state so results never leak across accounts.
     setState((value) => (value.status === 'error' ? { status: 'loading' } : value))
     setPrepared(false)
     setEnabled((value) => !value)
@@ -74,7 +91,7 @@ export function useCommonRoutes(
   }, [])
 
   useEffect(() => {
-    if ((!enabled && !prepared) || !activities || state.status !== 'loading') return
+    if (!connected || (!enabled && !prepared) || !activities || state.status !== 'loading') return
     const controller = new AbortController()
     const fail = (code: string) => {
       if (!controller.signal.aborted) {
@@ -95,14 +112,25 @@ export function useCommonRoutes(
         if (!ownActivities.some((activity) => (activity.feature?.geometry.coordinates.length ?? 0) >= 2)) {
           throw new Error('no_routes')
         }
+        const ownRoutes = ownLibrary?.routes ?? activitiesToGeoData(ownActivities)
+        // ownLibrary is an effect dependency: setting it before the run would abort and restart it.
+        const keepOwnLibrary = () => {
+          if (!ownLibrary) setOwnLibrary({ activities: ownActivities, routes: ownRoutes })
+        }
+        // On large tiled maps, prewarm only warms the viewer's cached library;
+        // never download the full multi-MB public snapshot until comparison is toggled on.
+        if (!enabled && loadFull) {
+          keepOwnLibrary()
+          setPrepared(false)
+          return
+        }
         const publicActivities = loadFull ? (fullLibrary.current ?? (await loadFull())) : activities
         if (controller.signal.aborted) return
         fullLibrary.current = publicActivities
         client.current ??= createRouteComparisonClient()
         const data = await client.current.run(publicActivities, ownActivities, controller.signal, filters)
         if (!controller.signal.aborted) {
-          const ownRoutes = ownLibrary?.routes ?? activitiesToGeoData(ownActivities)
-          if (!ownLibrary) setOwnLibrary({ activities: ownActivities, routes: ownRoutes })
+          keepOwnLibrary()
           setState({ status: 'ready', data, ownRoutes })
         }
       } catch (error) {
@@ -116,16 +144,16 @@ export function useCommonRoutes(
     return () => {
       controller.abort()
     }
-  }, [activities, enabled, state.status, resolveAccessToken, ownLibrary, filters, prepared, loadFull])
+  }, [connected, activities, enabled, state.status, resolveAccessToken, ownLibrary, filters, prepared, loadFull])
 
   const visibleState: CommonRoutesState =
     state.status === 'loading' && ownLibrary
       ? { status: 'ready', data: EMPTY_ROUTES, ownRoutes: ownLibrary.routes }
       : state
   return {
-    enabled,
-    state: enabled ? visibleState : null,
-    retained: state.status === 'ready' ? state : null,
+    enabled: connected && enabled,
+    state: connected && enabled ? visibleState : null,
+    retained: connected && state.status === 'ready' ? state : null,
     toggle,
     retry,
   }

@@ -54,3 +54,6 @@ CLAUDE.md
 # Local agent skills
 /.agents/
 /skills-lock.json
+
+# Playwright
+.playwright-mcp

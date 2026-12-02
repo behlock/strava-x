@@ -1,14 +1,19 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { createHash } from 'node:crypto'
+import { NextResponse } from 'next/server.js'
 import { loadTs } from './load-ts.mjs'
 
 process.env.STRAVA_CLIENT_SECRET = 'isolated-webhook-secret'
 process.env.STRAVA_WEBHOOK_SUBSCRIPTION_ID = '123'
 const { stravaWebhookToken } = loadTs('src/lib/strava-webhook-config.ts')
-function route(recordActivityChange) {
+function route(record, { dropped = null, after = () => assert.fail('nothing to rebuild'), rebuild } = {}) {
   const handlers = loadTs('src/app/api/strava/webhook/[key]/route.ts', {
-    '@/lib/activity-sync-db': { recordActivityChange },
+    'next/server': { after, NextResponse },
+    '@/lib/activity-sync-db': {
+      recordActivityChange: async (...args) => (await record(...args), dropped),
+      rebuildWithoutActivity: rebuild,
+    },
   })
   const context = (req) => ({ params: Promise.resolve({ key: new URL(req.url).pathname.split('/').at(-1) }) })
   return { GET: (req) => handlers.GET(req, context(req)), POST: (req) => handlers.POST(req, context(req)) }
@@ -102,6 +107,25 @@ test('deletions and visibility changes invalidate snapshots, ordinary updates do
     [true, true, true, false, false],
   )
   assert.ok(changes.every((args) => args[2] === false))
+})
+
+test('creates are recorded for incremental sync; scrubs rebuild after the response', async () => {
+  const changes = []
+  await route(async (...args) => changes.push(args)).POST(request())
+  assert.deepEqual(changes[0][4], { changeKind: 'create', createdActivityId: '99', scrubActivityId: undefined })
+  const deferred = [],
+    rebuilt = []
+  const dropped = { snapshotPath: 'old', revision: '5' }
+  const { POST } = route(async (...args) => changes.push(args), {
+    dropped,
+    after: (task) => deferred.push(task),
+    rebuild: async (...args) => rebuilt.push(args),
+  })
+  assert.equal((await POST(request({ ...event, aspect_type: 'delete' }))).status, 200)
+  assert.deepEqual(changes[1][4], { changeKind: 'full', createdActivityId: undefined, scrubActivityId: 'strava-99' })
+  assert.equal(rebuilt.length, 0, 'not before the response')
+  await deferred[0]()
+  assert.deepEqual(rebuilt, [['7', 'strava-99', dropped]])
 })
 
 test('raw int64 webhook IDs target the exact owner and keep adjacent events distinct', async () => {

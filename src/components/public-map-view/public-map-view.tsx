@@ -124,7 +124,14 @@ function PublicMapCanvas({
 }) {
   const profile = useStravaProfile(auth.isConnected, auth.getAccessToken)
   const [filters, setFilters] = useState<ComparisonFilters>({ types: [...ACTIVITY_TYPES], cutoff: null })
-  const comparison = useCommonRoutes(activities, auth.resolveAccessToken, filters, auth.isConnected, loadFull)
+  const comparison = useCommonRoutes(
+    activities,
+    auth.resolveAccessToken,
+    filters,
+    auth.isConnected,
+    loadFull,
+    auth.isConnected,
+  )
   const appearance = useComparisonAppearance()
   return (
     <MapView
@@ -228,7 +235,6 @@ function LoadedPublicMap({ slug, blobUrl }: PublicMapViewProps) {
 
   return (
     <PublicMapCanvas
-      key={auth.isConnected ? 'connected' : 'guest'}
       slug={slug}
       updatedAt={updatedAt}
       activities={activities}

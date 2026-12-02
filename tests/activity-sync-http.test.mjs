@@ -25,7 +25,7 @@ async function serve(t, fetchAllActivities) {
       authenticateAthlete: async () => ({ ok: true, athlete: { athleteId, displayName: null } }),
     },
     '@/lib/strava': { fetchAllActivities },
-    '@/lib/activity-sync-db': { getActivityVersion: async () => 'test:1' },
+    '@/lib/activity-sync-db': { getActivityVersionInfo: async () => ({ version: 'test:1', fullSyncVersion: '0' }) },
     '@/lib/sharing-db': {
       ensureShare: async () => {
         throw new Error('isolated personal sync')

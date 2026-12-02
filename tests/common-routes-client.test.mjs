@@ -222,3 +222,73 @@ test('type and timeline filters constrain both libraries, reusing loaded activit
   assert.equal(result.state.ownRoutes.features.length, 3, 'keep full sources so changing filters can restore routes')
   ui.unmount()
 })
+
+test('disconnect clears loaded viewer routes and disables comparison without unmounting', async () => {
+  const slots = [],
+    effects = []
+  let cursor = 0
+  let disposed = 0
+  const react = {
+    useCallback: (fn) => fn,
+    useRef(initial) {
+      const i = cursor++
+      slots[i] ??= { current: initial }
+      return slots[i]
+    },
+    useState(initial) {
+      const i = cursor++
+      slots[i] ??= { value: initial }
+      return [
+        slots[i].value,
+        (value) => {
+          slots[i].value = typeof value === 'function' ? value(slots[i].value) : value
+        },
+      ]
+    },
+    useEffect(fn, deps) {
+      const i = cursor++,
+        old = slots[i]
+      if (!old || deps.some((value, j) => value !== old.deps[j])) {
+        effects.push(() => {
+          old?.cleanup?.()
+          slots[i] = { deps, cleanup: fn() }
+        })
+      }
+    },
+  }
+  let fullDownloads = 0
+  const { useCommonRoutes: renderHook } = loadTs('src/hooks/use-common-routes.ts', {
+    react,
+    '@/lib/comparison-activities': { loadComparisonActivities: async () => activities },
+    '@/lib/run-route-comparison': {
+      createRouteComparisonClient: () => ({
+        run: async () => data,
+        dispose() {
+          disposed++
+        },
+      }),
+    },
+  })
+  const loadFull = async () => {
+    fullDownloads++
+    return activities
+  }
+  const render = (connected) => {
+    cursor = 0
+    const state = renderHook(activities, auth, undefined, false, loadFull, connected)
+    effects.splice(0).forEach((fn) => fn())
+    return state
+  }
+  render(true).toggle()
+  render(true)
+  await settle()
+  let state = render(true)
+  assert.equal(state.state.status, 'ready')
+  assert.equal(fullDownloads, 1)
+  state = render(false)
+  assert.equal(state.enabled, false)
+  assert.equal(state.state, null)
+  assert.equal(state.retained, null)
+  assert.ok(disposed >= 1)
+  slots.forEach((slot) => slot.cleanup?.())
+})

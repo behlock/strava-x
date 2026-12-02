@@ -10,6 +10,7 @@ export interface ShareRow {
   revision: string
   athlete_display_name: string | null
   snapshot_path: string | null
+  thumbnail_path: string | null
   fingerprint: string | null
   activity_count: number
   size_bytes: number
@@ -50,6 +51,10 @@ export async function ensureShare(athleteId: string): Promise<ShareRow> {
   const rows = await db`SELECT * FROM map_shares WHERE athlete_id = ${athleteId}`
   return normalize(rows[0] as ShareRow)
 }
+export async function findShareByAthlete(athleteId: string): Promise<ShareRow | null> {
+  const rows = await sql()`SELECT * FROM map_shares WHERE athlete_id = ${athleteId}`
+  return rows[0] ? normalize(rows[0] as ShareRow) : null
+}
 export async function findShareBySlug(slug: string): Promise<ShareRow | null> {
   const rows = await sql()`SELECT * FROM map_shares WHERE slug = ${slug} AND active`
   return rows[0] ? normalize(rows[0] as ShareRow) : null
@@ -60,6 +65,7 @@ export interface ShareWrite {
   active: boolean
   displayName: string | null
   snapshotPath: string | null
+  thumbnailPath: string | null
   fingerprint: string | null
   activityCount: number
   sizeBytes: number
@@ -72,15 +78,22 @@ export async function compareAndSwapShare(expected: ShareRow, next: ShareWrite):
     WITH changed AS (
       UPDATE map_shares SET slug=${next.slug}, active=${next.active}, revision=revision+1,
         athlete_display_name=${next.displayName}, snapshot_path=${next.snapshotPath},
+        thumbnail_path=${next.thumbnailPath},
         fingerprint=${next.fingerprint}, activity_count=${next.activityCount}, size_bytes=${next.sizeBytes},
         updated_at=${next.updatedAt}::timestamptz, top_city=${next.topCity}
       WHERE athlete_id=${expected.athlete_id} AND revision=${expected.revision}::bigint
       RETURNING *
-    ), cleanup AS (
+    ), cleanup_snapshot AS (
       INSERT INTO sharing_blob_cleanup (pathname, store)
       SELECT ${expected.snapshot_path}::text, 'private' FROM changed
       WHERE ${expected.snapshot_path}::text IS NOT NULL
         AND ${expected.snapshot_path}::text IS DISTINCT FROM ${next.snapshotPath}::text
+      ON CONFLICT DO NOTHING
+    ), cleanup_thumb AS (
+      INSERT INTO sharing_blob_cleanup (pathname, store)
+      SELECT ${expected.thumbnail_path}::text, 'private' FROM changed
+      WHERE ${expected.thumbnail_path}::text IS NOT NULL
+        AND ${expected.thumbnail_path}::text IS DISTINCT FROM ${next.thumbnailPath}::text
       ON CONFLICT DO NOTHING
     ) SELECT * FROM changed
   `
@@ -91,7 +104,7 @@ export async function queueBlobCleanup(pathname: string): Promise<void> {
 }
 export async function cleanupCandidates(): Promise<{ pathname: string; store: 'private' | 'legacy' }[]> {
   return (await sql()`SELECT pathname, store FROM sharing_blob_cleanup
-    WHERE store='legacy' OR NOT EXISTS (SELECT 1 FROM map_shares WHERE active AND snapshot_path=pathname)
+    WHERE store='legacy' OR NOT EXISTS (SELECT 1 FROM map_shares WHERE active AND (snapshot_path=pathname OR thumbnail_path=pathname))
     ORDER BY queued_at LIMIT 25`) as { pathname: string; store: 'private' | 'legacy' }[]
 }
 export async function acknowledgeCleanup(pathname: string): Promise<void> {

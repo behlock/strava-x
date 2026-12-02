@@ -153,16 +153,47 @@ async function fetchWithRetry(url: string, accessToken: string, signal?: AbortSi
   }
 }
 
+/** Fetches activities by Strava ID; deleted or no-longer-visible ones are skipped. */
+export async function fetchActivitiesById(
+  accessToken: string,
+  ids: string[],
+  signal?: AbortSignal,
+): Promise<Activity[]> {
+  const activities: Activity[] = []
+  for (let i = 0; i < ids.length; i += PAGE_CONCURRENCY) {
+    const batch = await Promise.all(
+      ids.slice(i, i + PAGE_CONCURRENCY).map(async (id) => {
+        try {
+          const res = await fetchWithRetry(`${STRAVA_API}/activities/${id}`, accessToken, signal)
+          return summaryToActivity((await res.json()) as StravaSummaryActivity)
+        } catch (error) {
+          // Deleted since the webhook, or private under the `activity:read` scope.
+          if (/^strava_fetch_failed_40[34]$/.test((error as Error).message)) return null
+          throw error
+        }
+      }),
+    )
+    for (const activity of batch) if (activity) activities.push(activity)
+  }
+  return activities
+}
+
 interface FetchOptions {
   /** Called with each page of activities as it arrives. */
   onBatch?: (batch: Activity[]) => void
+  /** Positive integer Unix seconds; only activities started after it are fetched. */
+  after?: number
   signal?: AbortSignal
 }
 
-/** Fetch the complete library; never treat a failed page as the end of the list. */
-export async function fetchAllActivities(accessToken: string, { onBatch, signal }: FetchOptions = {}): Promise<void> {
+/** Fetch the complete library (or incremental pages after `after`); never treat a failed page as the end of the list. */
+export async function fetchAllActivities(
+  accessToken: string,
+  { onBatch, after, signal }: FetchOptions = {},
+): Promise<void> {
   const controller = new AbortController()
   const fetchSignal = signal ? AbortSignal.any([signal, controller.signal]) : controller.signal
+  const afterQuery = after ? `&after=${after}` : ''
   let page = 1
   let concurrency = 1
   try {
@@ -171,7 +202,7 @@ export async function fetchAllActivities(accessToken: string, { onBatch, signal 
       const count = Math.min(concurrency, MAX_PAGES - page + 1)
       const requests = Array.from({ length: count }, async (_, offset) => {
         try {
-          const url = `${STRAVA_API}/athlete/activities?per_page=${PER_PAGE}&page=${page + offset}`
+          const url = `${STRAVA_API}/athlete/activities?per_page=${PER_PAGE}&page=${page + offset}${afterQuery}`
           const res = await fetchWithRetry(url, accessToken, fetchSignal)
           const raw: unknown = await res.json()
           if (!Array.isArray(raw)) throw new Error('strava_invalid_response')

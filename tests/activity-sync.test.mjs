@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { loadTs } from './load-ts.mjs'
 
-const { isActivityCacheFresh } = loadTs('src/lib/activity-sync.ts')
+const { isActivityCacheFresh, canSyncIncrementally } = loadTs('src/lib/activity-sync.ts')
 const now = Date.now()
 const status = { athleteId: 7, version: '123:4', webhooksActive: true }
 const cached = { version: '123:4', syncedAt: now - 30 * 60_000 }
@@ -25,6 +25,23 @@ test('reconciliation runs daily with webhooks, hourly without them', () => {
   assert.equal(isActivityCacheFresh(old, status, now), true)
   assert.equal(isActivityCacheFresh(old, { ...status, webhooksActive: false }, now), false)
   assert.equal(isActivityCacheFresh({ ...cached, syncedAt: now - 24 * 60 * 60_000 }, status, now), false)
+})
+
+test('incremental sync is allowed only for create-only webhook changes within 24h', () => {
+  assert.equal(canSyncIncrementally(cached, { ...status, version: '123:5', fullSyncVersion: '4' }, now), true)
+  assert.equal(canSyncIncrementally(cached, { ...status, version: '123:5', fullSyncVersion: '5' }, now), false)
+  assert.equal(
+    canSyncIncrementally(cached, { ...status, webhooksActive: false, version: '123:5', fullSyncVersion: '4' }, now),
+    false,
+  )
+  assert.equal(
+    canSyncIncrementally(
+      { ...cached, syncedAt: now - 24 * 60 * 60_000 },
+      { ...status, version: '123:5', fullSyncVersion: '4' },
+      now,
+    ),
+    false,
+  )
 })
 
 test('in-memory restores do not clear or reload a verified account, and disconnect clears it', async () => {
@@ -73,9 +90,9 @@ test('freshness endpoint verifies the account and cannot trust a submitted athle
   const { POST } = loadTs('src/app/api/activities/status/route.ts', {
     '@/lib/api': api,
     '@/lib/activity-sync-db': {
-      getActivityVersion: async (id) => {
+      getActivityVersionInfo: async (id) => {
         requested = id
-        return 'poll:4'
+        return { version: 'poll:4', fullSyncVersion: '0' }
       },
     },
     '@/lib/strava-webhook-config': { webhookSubscriptionId: () => null },

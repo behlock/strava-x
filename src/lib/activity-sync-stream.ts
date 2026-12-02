@@ -1,6 +1,6 @@
-import type { SerializedActivity } from '@/lib/activities-serialize'
+import { deserializeActivities, type SerializedActivity } from '@/lib/activities-serialize'
 import type { ActivitySyncStamp } from '@/lib/activity-sync'
-import type { ShareState, VerifiedSnapshot } from '@/lib/share-snapshot'
+import { publicActivities, type ShareState, type VerifiedSnapshot } from '@/lib/share-snapshot'
 import { normalizeAthleteId, normalizeStravaId } from './strava-id'
 
 export interface ActivitySyncResult {
@@ -9,6 +9,8 @@ export interface ActivitySyncResult {
   snapshot: VerifiedSnapshot | null
   share: ShareState | null
   sync: ActivitySyncStamp
+  /** True only when `activities` holds changes since the client's cache, to be merged into it. */
+  incremental?: boolean
 }
 
 export type ActivitySyncEvent =
@@ -71,7 +73,12 @@ export async function readActivitySync(
         const result = normalizeSyncResult(event.result)
         if (athleteId === undefined || result.athleteId !== athleteId || event.count !== activities.size)
           throw new Error('sync_failed')
-        complete = { ...result, activities: [...activities.values()] }
+        const collected = [...activities.values()]
+        const snapshot =
+          result.snapshot && typeof result.snapshot.proof === 'string' && !Array.isArray(result.snapshot.activities)
+            ? { ...result.snapshot, activities: publicActivities(deserializeActivities(collected)) }
+            : result.snapshot
+        complete = { ...result, snapshot, activities: collected }
         break
       }
       case 'error':

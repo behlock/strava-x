@@ -1,12 +1,13 @@
 import { createHash } from 'node:crypto'
-import { type NextRequest, NextResponse } from 'next/server'
+import { after, type NextRequest, NextResponse } from 'next/server'
 import { jsonError, readBoundedBody } from '@/lib/api'
-import { recordActivityChange } from '@/lib/activity-sync-db'
+import { rebuildWithoutActivity, recordActivityChange } from '@/lib/activity-sync-db'
 import { matchesWebhookToken, webhookSubscriptionId } from '@/lib/strava-webhook-config'
 import { parseStravaWebhookJson } from '@/lib/strava-webhook-json'
 import { normalizeStravaId } from '@/lib/strava-id'
 
 export const runtime = 'nodejs'
+export const maxDuration = 60
 
 type WebhookContext = { params: Promise<{ key: string }> }
 
@@ -84,11 +85,17 @@ export async function POST(req: NextRequest, { params }: WebhookContext) {
         ]),
       )
       .digest('hex')
-    try {
-      await recordActivityChange(ownerId, key, revoked, invalidateSnapshot)
-    } catch {
-      return jsonError('webhook_unavailable', 503)
-    }
+    const created = event.object_type === 'activity' && event.aspect_type === 'create'
+    const scrubActivityId = invalidateSnapshot ? `strava-${objectId}` : undefined
+    const dropped = await recordActivityChange(ownerId, key, revoked, invalidateSnapshot, {
+      changeKind: created ? 'create' : 'full',
+      createdActivityId: created ? objectId : undefined,
+      scrubActivityId,
+    }).catch(() => undefined)
+    if (dropped === undefined) return jsonError('webhook_unavailable', 503)
+    // Strava expects a reply within 2s; rebuilding a large snapshot can take far longer.
+    // Not covered by the 503: once committed, a retry is deduplicated and would never reschedule this.
+    if (dropped && scrubActivityId) after(() => rebuildWithoutActivity(ownerId, scrubActivityId, dropped))
   }
   return new Response(null, { status: 200, headers: { 'Cache-Control': 'no-store' } })
 }

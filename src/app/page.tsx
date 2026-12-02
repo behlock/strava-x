@@ -10,9 +10,9 @@ import type { ActivityMapRef } from '@/components/activity-map'
 import { MapView } from '@/components/map-view'
 import { Header } from '@/components/ui'
 import { SharingControls } from '@/components/publish'
-import { latestActivityStart } from '@/lib/activities'
+import { latestActivityStart, sortActivitiesByDateDesc } from '@/lib/activities'
 import { replaceActivities } from '@/lib/activities-db'
-import { isActivityCacheFresh, type ActivitySyncStatus } from '@/lib/activity-sync'
+import { canSyncIncrementally, isActivityCacheFresh, type ActivitySyncStatus } from '@/lib/activity-sync'
 import { config } from '@/lib/config'
 import { normalizeAthleteId } from '@/lib/strava-id'
 import { usePersistedActivities } from '@/hooks/use-persisted-activities'
@@ -142,11 +142,22 @@ export default function HomePage() {
       setIsSyncing(true)
       setPreviewActivities(null)
       setMapUpdateError(null)
+      // For unpublished accounts with create-only webhook changes, fetch only new activities.
+      let incrementalRequest: { after: number; since: string } | undefined
+      if (!share?.slug && cached?.activities.length && status && canSyncIncrementally(cached.sync, status)) {
+        let latestMs = 0
+        for (const a of cached.activities) {
+          const t = a.date?.getTime() ?? 0
+          if (t > latestMs) latestMs = t
+        }
+        if (latestMs > 0)
+          incrementalRequest = { after: Math.max(1, Math.floor(latestMs / 1000) - 3600), since: cached.sync!.version! }
+      }
       const response = await fetch('/api/activities/sync', {
         method: 'POST',
         signal,
         headers: { 'Content-Type': 'application/json', Accept: 'application/x-ndjson' },
-        body: JSON.stringify({ accessToken: auth.accessToken }),
+        body: JSON.stringify({ accessToken: auth.accessToken, ...incrementalRequest }),
       })
       const preview = new Map<string, Activity>()
       const result = await readActivitySync(response, signal, (batchAthleteId, batch) => {
@@ -158,19 +169,26 @@ export default function HomePage() {
         startTransition(() => setPreviewActivities(routes))
       })
       if (!isLive() || (athleteId && result.athleteId !== athleteId)) return
-      const completed = deserializeActivities(result.activities)
-      setLibrary(result.athleteId, { activities: completed, sync: result.sync })
+      const fetched = deserializeActivities(result.activities)
+      // The server decides: it falls back to a full library whenever it can't prove what changed.
+      const incremental = incrementalRequest !== undefined && result.incremental === true && cached?.sync
+      const completed = incremental
+        ? sortActivitiesByDateDesc([...new Map([...cached.activities, ...fetched].map((a) => [a.id, a])).values()])
+        : fetched
+      // Only a full sync reconciles missed webhooks; incremental syncs must not push that deadline forward.
+      const sync = incremental ? { ...result.sync, syncedAt: cached.sync!.syncedAt } : result.sync
+      setLibrary(result.athleteId, { activities: completed, sync })
       setPreviewActivities(null)
-      const save = replaceActivities(result.athleteId, completed, result.sync)
+      const save = replaceActivities(result.athleteId, completed, sync)
         .catch(() => {
           if (isLive()) setSyncError("activities loaded but couldn't be saved to browser storage")
         })
         .finally(() => pendingSavesRef.current.delete(save))
       pendingSavesRef.current.add(save)
-      const canShare = Boolean(result.share && result.snapshot)
-      setSharingAvailable(canShare)
+      // Incremental syncs never mint a proof; publishing fetches its own full sync.
+      setSharingAvailable(Boolean(result.share && (incremental || result.snapshot)))
       if (!result.share || !result.snapshot) {
-        forgetCurrentSlug()
+        if (!incremental) forgetCurrentSlug()
         return
       }
       // Includes an empty library: removed/private activities must disappear publicly too.

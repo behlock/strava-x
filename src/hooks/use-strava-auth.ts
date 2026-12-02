@@ -1,6 +1,6 @@
 'use client'
 
-import { useCallback, useEffect, useRef, useSyncExternalStore } from 'react'
+import { useCallback, useEffect, useSyncExternalStore } from 'react'
 
 import { STRAVA_CONNECTED_COOKIE } from '@/lib/cookies'
 import { clearPublishedOwner } from '@/lib/published-owner'
@@ -39,8 +39,18 @@ function subscribeSession(listener: () => void): () => void {
   }
 }
 
+// Access token lives in JS memory only (shared across hook instances so route
+// transitions don't trigger redundant /api/auth/strava/refresh calls).
+let cachedToken: AccessToken | null = null
+let refreshInFlight: Promise<RefreshResult> | null = null
+// Bumped by `disconnect` so an in-flight refresh can't re-establish the session.
+let disconnectGeneration = 0
+
 function notifySessionChange(): void {
-  if (!hasConnectedCookie()) clearPublishedOwner()
+  if (!hasConnectedCookie()) {
+    cachedToken = null
+    clearPublishedOwner()
+  }
   for (const listener of sessionListeners) listener()
 }
 
@@ -99,14 +109,6 @@ export interface UseStravaAuth {
 export function useStravaAuth(): UseStravaAuth {
   const isConnected = useSyncExternalStore(subscribeSession, hasConnectedCookie, getServerSnapshot)
 
-  // Access token lives in JS memory only — not localStorage. On reload it's
-  // reminted via the httpOnly refresh cookie.
-  const tokenRef = useRef<AccessToken | null>(null)
-  const refreshInFlightRef = useRef<Promise<RefreshResult> | null>(null)
-  // Bumped by `disconnect` so a refresh that was in flight at the time can't
-  // re-establish the session when it resolves.
-  const disconnectGenerationRef = useRef(0)
-
   useEffect(() => {
     clearLegacyStorage()
   }, [])
@@ -120,14 +122,14 @@ export function useStravaAuth(): UseStravaAuth {
   }, [])
 
   const disconnect = useCallback(() => {
-    disconnectGenerationRef.current++
-    tokenRef.current = null
+    disconnectGeneration++
+    cachedToken = null
     // Drop the readable flag immediately so the UI updates without waiting on
     // the round-trip; the server clears the httpOnly refresh cookie.
     document.cookie = `${STRAVA_CONNECTED_COOKIE}=; Max-Age=0; path=/`
     notifySessionChange()
     // Wait for refresh Set-Cookie before logout, otherwise it can restore the session.
-    const inFlight = refreshInFlightRef.current ?? Promise.resolve()
+    const inFlight = refreshInFlight ?? Promise.resolve()
     void inFlight
       .catch(() => {})
       .then(() => {
@@ -141,32 +143,32 @@ export function useStravaAuth(): UseStravaAuth {
   const resolveAccessToken = useCallback(async (): Promise<AccessTokenResult> => {
     if (!hasConnectedCookie()) {
       clearPublishedOwner()
-      tokenRef.current = null
+      cachedToken = null
       return { status: 'unauthenticated' }
     }
-    const cached = tokenRef.current
+    const cached = cachedToken
     const now = Math.floor(Date.now() / 1000)
     if (cached && cached.expires_at > now + REFRESH_SKEW_SECONDS) {
       return { status: 'ok', accessToken: cached.access_token }
     }
 
     // Serialize token rotation within and across tabs.
-    if (!refreshInFlightRef.current) {
+    if (!refreshInFlight) {
       const refresh = navigator.locks
         ? navigator.locks.request('strava-session', refreshFromServer)
         : refreshFromServer()
-      refreshInFlightRef.current = refresh.finally(() => {
-        refreshInFlightRef.current = null
+      refreshInFlight = refresh.finally(() => {
+        refreshInFlight = null
       })
     }
 
-    const generation = disconnectGenerationRef.current
-    const refreshed = await refreshInFlightRef.current
+    const generation = disconnectGeneration
+    const refreshed = await refreshInFlight
     // Disconnected while the refresh was in flight: the caller no longer has
     // a session, whatever the server said.
-    if (generation !== disconnectGenerationRef.current) return { status: 'unauthenticated' }
+    if (generation !== disconnectGeneration) return { status: 'unauthenticated' }
 
-    tokenRef.current = refreshed.ok ? refreshed.token : null
+    cachedToken = refreshed.ok ? refreshed.token : null
     // On an auth failure the server has cleared the session cookies; on
     // success the flag cookie is already present. Either way, resync the store.
     notifySessionChange()

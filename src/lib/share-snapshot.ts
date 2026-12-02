@@ -22,11 +22,11 @@ export function publicActivities(activities: Activity[]): SerializedActivity[] {
     .sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))
 }
 
-/** Stable field/order canonicalization also used to verify a client's upload. */
-export function canonicalSnapshot(value: unknown): string {
+/** Validates, sorts, and canonicalizes a snapshot, returning both JSON and normalized activities. */
+export function parseCanonicalSnapshot(value: unknown): { canonical: string; activities: SerializedActivity[] } {
   if (!Array.isArray(value) || value.length > 50_000) throw new Error('invalid_activities')
   const ids = new Set<string>()
-  const entries = value
+  const entries: SerializedActivity[] = value
     .map((entry) => {
       if (
         !entry ||
@@ -72,7 +72,12 @@ export function canonicalSnapshot(value: unknown): string {
       }
     })
     .sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))
-  return JSON.stringify(entries)
+  return { canonical: JSON.stringify(entries), activities: entries }
+}
+
+/** Stable field/order canonicalization also used to verify a client's upload. */
+export function canonicalSnapshot(value: unknown): string {
+  return parseCanonicalSnapshot(value).canonical
 }
 
 export interface VerifiedSnapshot {

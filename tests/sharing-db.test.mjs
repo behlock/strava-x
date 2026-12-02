@@ -56,10 +56,21 @@ const sql = async (parts, ...values) => {
   text = text
     .replace('SELECT slug FROM map_shares', "SELECT json_build_object('slug',slug) FROM map_shares")
     .replace(
-      'SELECT version FROM athlete_activity_versions',
-      "SELECT json_build_object('version',version) FROM athlete_activity_versions",
+      'SELECT version, full_sync_version FROM athlete_activity_versions',
+      "SELECT json_build_object('version',version,'full_sync_version',full_sync_version) FROM athlete_activity_versions",
     )
-    .replace('RETURNING version', "RETURNING json_build_object('version',version)")
+    .replace(
+      'RETURNING version, full_sync_version',
+      "RETURNING json_build_object('version',version,'full_sync_version',full_sync_version)",
+    )
+    .replace(
+      'SELECT snapshot_path, revision::text AS revision, active FROM stopped',
+      "SELECT json_build_object('snapshot_path',snapshot_path,'revision',revision::text,'active',active) FROM stopped",
+    )
+    .replace(
+      'SELECT activity_id FROM athlete_created_activities',
+      "SELECT json_build_object('activity_id',activity_id) FROM athlete_created_activities",
+    )
     .replace('SELECT * FROM changed', 'SELECT row_to_json(changed) FROM changed')
     .replaceAll('SELECT * FROM map_shares', 'SELECT row_to_json(map_shares) FROM map_shares')
     .replace(
@@ -75,6 +86,7 @@ const write = (slug, path) => ({
   active: true,
   displayName: 'Test',
   snapshotPath: path,
+  thumbnailPath: null,
   fingerprint: path,
   activityCount: 1,
   sizeBytes: 10,
@@ -92,6 +104,7 @@ test(
     )
     await query(readFileSync('db/003_safe_sharing.sql', 'utf8'))
     await query(readFileSync('db/006_map_gallery.sql', 'utf8'))
+    await query(readFileSync('db/007_map_share_thumbnails.sql', 'utf8'))
     const legacy = await db.findShareBySlug('legacy')
     assert.equal(legacy.snapshot_path, null)
     assert.equal((await db.cleanupCandidates())[0].store, 'legacy')
@@ -127,16 +140,17 @@ test(
     assert(await db.compareAndSwapShare(other, write('second', 'path-c')))
     assert.equal(await db.compareAndSwapShare(winner, write('second', 'late')), null)
 
-    await query('DROP TABLE IF EXISTS athlete_activity_versions')
+    await query('DROP TABLE IF EXISTS athlete_activity_versions, athlete_created_activities')
     await query(readFileSync('db/004_activity_sync_versions.sql', 'utf8'))
-    assert.equal(await syncDb.getActivityVersion(2), 'poll:0')
+    await query(readFileSync('db/008_activity_full_sync.sql', 'utf8'))
+    assert.equal((await syncDb.getActivityVersionInfo(2)).version, 'poll:0')
     await syncDb.recordActivityChange(2, 'event-a', false)
-    assert.equal(await syncDb.getActivityVersion(2), 'poll:1')
+    assert.equal((await syncDb.getActivityVersionInfo(2)).version, 'poll:1')
     await syncDb.recordActivityChange(2, 'event-a', false)
-    assert.equal(await syncDb.getActivityVersion(2), 'poll:1')
+    assert.equal((await syncDb.getActivityVersionInfo(2)).version, 'poll:1')
     await syncDb.recordActivityChange(2, 'event-b', false)
-    assert.equal(await syncDb.getActivityVersion(2), 'poll:2')
-    assert.equal(await syncDb.getActivityVersion(4), 'poll:0')
+    assert.equal((await syncDb.getActivityVersionInfo(2)).version, 'poll:2')
+    assert.equal((await syncDb.getActivityVersionInfo(4)).version, 'poll:0')
     // Revocation also covers published users who have not used the new cache yet.
     await syncDb.recordActivityChange(3, 'revoked', true)
     assert.equal(await db.findShareBySlug('second'), null)
@@ -216,16 +230,68 @@ test(
     await db.compareAndSwapShare(second, write('large-second', 'large-second-path'))
     assert.equal((await db.findShareBySlug('large-first')).athlete_id, firstId)
     assert.equal((await db.findShareBySlug('large-second')).athlete_id, secondId)
-    assert.equal(await syncDb.getActivityVersion(firstId), 'poll:0')
-    assert.equal(await syncDb.getActivityVersion(secondId), 'poll:0')
+    assert.equal((await syncDb.getActivityVersionInfo(firstId)).version, 'poll:0')
+    assert.equal((await syncDb.getActivityVersionInfo(secondId)).version, 'poll:0')
     await syncDb.recordActivityChange(firstId, 'large-delete', false, true)
-    assert.equal(await syncDb.getActivityVersion(firstId), 'poll:1')
-    assert.equal(await syncDb.getActivityVersion(secondId), 'poll:0')
+    assert.equal((await syncDb.getActivityVersionInfo(firstId)).version, 'poll:1')
+    assert.equal((await syncDb.getActivityVersionInfo(secondId)).version, 'poll:0')
     assert.equal((await db.findShareBySlug('large-first')).snapshot_path, null)
     assert.equal((await db.findShareBySlug('large-second')).snapshot_path, 'large-second-path')
     await syncDb.recordActivityChange(firstId, 'large-delete', false, true)
     assert.equal((await db.ensureShare(firstId)).revision, '2')
     await syncDb.recordActivityChange(secondId, 'large-revocation', true)
     assert.equal(await db.findShareBySlug('large-second'), null)
+
+    // A scrubbed delete fails closed now and hands the dropped file to the deferred rebuild.
+    const run = { id: 'strava-1', type: 'running', date: '2026-10-27', distance: 5, elevationGain: 1, feature: null }
+    const ride = { ...run, id: 'strava-2', type: 'cycling' }
+    const blobs = new Map([['scrub-before', JSON.stringify({ version: 1, activities: [run, ride] })]])
+    const rebuildDb = loadTs('src/lib/activity-sync-db.ts', {
+      '@neondatabase/serverless': { neon: () => sql },
+      './private-blob': { readPrivateBlob: async (path) => Buffer.from(blobs.get(path)) },
+      './sharing-storage': {
+        writePrivateSnapshot: async (_id, body) => (blobs.set('scrub-after', body), 'scrub-after'),
+        writePrivateThumbnail: async () => 'scrub-after-thumb',
+      },
+    })
+    const scrubbable = await db.compareAndSwapShare(await db.ensureShare(10), write('scrub-test', 'scrub-before'))
+    const scrub = { scrubActivityId: 'strava-1' }
+    const dropped = await syncDb.recordActivityChange(10, 'scrub-delete', false, true, scrub)
+    assert.deepEqual(dropped, { snapshotPath: 'scrub-before', revision: String(BigInt(scrubbable.revision) + 1n) })
+    assert.equal((await db.findShareBySlug('scrub-test')).snapshot_path, null)
+    assert(!(await db.cleanupCandidates()).some((item) => item.pathname === 'scrub-before'))
+    assert.equal(await syncDb.recordActivityChange(10, 'scrub-delete', false, true, scrub), null, 'Strava retry')
+    await rebuildDb.rebuildWithoutActivity(10, 'strava-1', dropped)
+    const rebuilt = await db.findShareBySlug('scrub-test')
+    assert.equal(rebuilt.snapshot_path, 'scrub-after')
+    assert.equal(rebuilt.thumbnail_path, 'scrub-after-thumb')
+    assert.equal(rebuilt.activity_count, 1)
+    assert.deepEqual(
+      JSON.parse(blobs.get('scrub-after')).activities.map((activity) => activity.id),
+      ['strava-2'],
+    )
+    assert((await db.cleanupCandidates()).some((item) => item.pathname === 'scrub-before'))
+    // A stale rebuild (the share changed since the drop) leaves the newer state alone.
+    await rebuildDb.rebuildWithoutActivity(10, 'strava-2', dropped)
+    assert.equal((await db.findShareBySlug('scrub-test')).snapshot_path, 'scrub-after')
+    // Webhooks for unknown athletes create neither shares nor versions.
+    assert.equal(await syncDb.recordActivityChange(11, 'unknown-athlete', false, true, scrub), null)
+    assert.deepEqual(await query("SELECT json_build_object('n', count(*)) FROM map_shares WHERE athlete_id=11"), [
+      { n: 0 },
+    ])
+
+    // Creates allow incremental syncs and are fetched by ID; anything else forces a full sync.
+    const create = (id) => ({ changeKind: 'create', createdActivityId: id })
+    await syncDb.getActivityVersionInfo(12)
+    await syncDb.recordActivityChange(12, 'create-a', false, false, create('111'))
+    await syncDb.recordActivityChange(12, 'create-b', false, false, create('222'))
+    assert.deepEqual(await syncDb.getActivityVersionInfo(12), { version: 'poll:2', fullSyncVersion: '0' })
+    assert.deepEqual(await syncDb.createdActivitiesSince(12, '0'), ['111', '222'])
+    assert.deepEqual(await syncDb.createdActivitiesSince(12, '1'), ['222'])
+    await syncDb.recordActivityChange(12, 'update-c', false, false)
+    assert.deepEqual(await syncDb.getActivityVersionInfo(12), { version: 'poll:3', fullSyncVersion: '3' })
+    await query("UPDATE athlete_created_activities SET created_at=now()-interval '26 hours' WHERE activity_id='111'")
+    await syncDb.recordActivityChange(12, 'create-d', false, false, create('333'))
+    assert.deepEqual(await syncDb.createdActivitiesSince(12, '0'), ['222', '333'], 'prunes past reconciliation')
   },
 )

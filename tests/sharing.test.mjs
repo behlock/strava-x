@@ -41,6 +41,7 @@ function fixture(athleteId = '1') {
     revision: '0',
     athlete_display_name: null,
     snapshot_path: null,
+    thumbnail_path: null,
     fingerprint: null,
     activity_count: 0,
     size_bytes: 0,
@@ -48,6 +49,7 @@ function fixture(athleteId = '1') {
     updated_at: null,
   }
   const uploads = new Map(),
+    thumbnails = new Map(),
     discards = []
   const store = {
     read: async () => ({ ...row }),
@@ -59,6 +61,7 @@ function fixture(athleteId = '1') {
         active: next.active,
         revision: String(BigInt(row.revision) + 1n),
         snapshot_path: next.snapshotPath,
+        thumbnail_path: next.thumbnailPath,
         fingerprint: next.fingerprint,
         activity_count: next.activityCount,
         size_bytes: next.sizeBytes,
@@ -72,6 +75,11 @@ function fixture(athleteId = '1') {
       uploads.set(path, body)
       return path
     },
+    uploadThumbnail: async (_id, svg) => {
+      const path = `thumb/${thumbnails.size}`
+      thumbnails.set(path, svg)
+      return path
+    },
     discard: async (path) => {
       discards.push(path)
     },
@@ -79,6 +87,7 @@ function fixture(athleteId = '1') {
   return {
     store,
     uploads,
+    thumbnails,
     discards,
     get row() {
       return row
@@ -212,7 +221,7 @@ test('stop during upload wins and the stale upload is queued for cleanup', async
   await assert.rejects(pending, /publication_changed/)
   assert.equal(f.row.active, false)
   assert.equal(f.row.slug, null)
-  assert.equal(f.discards.length, 1)
+  assert.deepEqual(f.discards.map((path) => path.split('/')[0]).sort(), ['private', 'thumb'])
 })
 test('two tab updates sharing one revision have exactly one winner', async () => {
   const f = fixture()
@@ -225,7 +234,7 @@ test('two tab updates sharing one revision have exactly one winner', async () =>
   const results = await Promise.allSettled([first, second])
   assert.equal(results.filter((r) => r.status === 'fulfilled').length, 1)
   assert.equal(f.row.revision, '2')
-  assert.equal(f.discards.length, 1)
+  assert.deepEqual(f.discards.map((path) => path.split('/')[0]).sort(), ['private', 'thumb'])
 })
 test('stop, then fresh re-share cannot be overwritten by an old in-flight request', async () => {
   const f = fixture()

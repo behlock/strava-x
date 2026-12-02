@@ -53,6 +53,12 @@ export function renderMapThumbnail(activities: SerializedActivity[], isDark = fa
   return `<svg xmlns="http://www.w3.org/2000/svg" width="640" height="400" viewBox="0 0 640 400"><g fill="none" stroke="${routeColor(isDark)}" stroke-width="0.7" stroke-opacity="0.7" stroke-linecap="round" stroke-linejoin="round">${paths.join('')}</g>${paths.length ? '' : '<text x="320" y="204" text-anchor="middle" fill="#aaa" font-family="monospace" font-size="14">no routes to preview</text>'}</svg>`
 }
 
+/** Rethemes a pre-rendered light thumbnail SVG without re-reading the full snapshot. */
+export function rethemeMapThumbnail(lightSvg: string, isDark: boolean): string {
+  if (!isDark) return lightSvg
+  return lightSvg.replace(`stroke="${routeColor(false)}"`, `stroke="${routeColor(true)}"`)
+}
+
 function valid(point: number[]): boolean {
   return Number.isFinite(point[0]) && Number.isFinite(point[1]) && Math.abs(point[0]) <= 180 && Math.abs(point[1]) <= 90
 }

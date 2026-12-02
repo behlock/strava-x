@@ -17,7 +17,7 @@ if (process.argv.includes('--scan-legacy')) {
   } while (cursor)
 }
 const rows = await sql`SELECT pathname,store FROM sharing_blob_cleanup
-  WHERE store='legacy' OR NOT EXISTS (SELECT 1 FROM map_shares WHERE active AND snapshot_path=pathname)
+  WHERE store='legacy' OR NOT EXISTS (SELECT 1 FROM map_shares WHERE active AND (snapshot_path=pathname OR thumbnail_path=pathname))
   ORDER BY queued_at LIMIT 1000`
 console.log(`[sharing] ${rows.length} queued files in this batch${apply ? '' : ' (read-only; pass --apply to delete)'}`)
 let failed = 0,

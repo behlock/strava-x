@@ -1,8 +1,10 @@
 import { topRunningCity } from './top-running-city'
+import { renderMapThumbnail } from './map-thumbnail'
 import type { ShareRow, ShareWrite } from './sharing-db'
-import { canonicalSnapshot } from './share-snapshot'
+import { parseCanonicalSnapshot } from './share-snapshot'
 import { digest, readProof, type SnapshotProof } from './sharing-proof'
 import { normalizeStravaId } from './strava-id'
+import type { SerializedActivity } from './activities-serialize'
 
 export class SharingError extends Error {
   constructor(code: string) {
@@ -13,6 +15,7 @@ export interface SharingStore {
   read: (athleteId: string) => Promise<ShareRow>
   commit: (expected: ShareRow, next: ShareWrite) => Promise<ShareRow | null>
   upload: (athleteId: string, body: string) => Promise<string>
+  uploadThumbnail: (athleteId: string, svg: string) => Promise<string>
   discard: (path: string) => Promise<void>
 }
 interface Mutation {
@@ -30,11 +33,36 @@ function existingValues(row: ShareRow): ShareWrite {
     active: row.active,
     displayName: row.athlete_display_name,
     snapshotPath: row.snapshot_path,
+    thumbnailPath: row.thumbnail_path,
     fingerprint: row.fingerprint,
     activityCount: row.activity_count,
     sizeBytes: row.size_bytes,
     updatedAt: row.updated_at,
     topCity: row.top_city ?? null,
+  }
+}
+
+/** A thumbnail upload failure only disables the thumbnail fast path; the snapshot is authoritative. */
+export async function writeSnapshotFiles(
+  store: Pick<SharingStore, 'upload' | 'uploadThumbnail'>,
+  athleteId: string,
+  snapshot: { canonical: string; activities: SerializedActivity[]; fingerprint: string },
+) {
+  const topCity = await topRunningCity(snapshot.activities)
+  const updatedAt = new Date().toISOString()
+  const body = `{"version":1,"updatedAt":${JSON.stringify(updatedAt)},"activities":${snapshot.canonical}}`
+  const [snapshotPath, thumbnailPath] = await Promise.all([
+    store.upload(athleteId, body),
+    store.uploadThumbnail(athleteId, renderMapThumbnail(snapshot.activities, false)).catch(() => null),
+  ])
+  return {
+    snapshotPath,
+    thumbnailPath,
+    fingerprint: snapshot.fingerprint,
+    topCity,
+    updatedAt,
+    activityCount: snapshot.activities.length,
+    sizeBytes: Buffer.byteLength(body),
   }
 }
 
@@ -48,6 +76,7 @@ export async function mutateShare(store: SharingStore, input: Mutation): Promise
       active: false,
       slug: null,
       snapshotPath: null,
+      thumbnailPath: null,
       fingerprint: null,
       activityCount: 0,
       sizeBytes: 0,
@@ -77,24 +106,21 @@ export async function mutateShare(store: SharingStore, input: Mutation): Promise
       if (!saved) throw new SharingError('publication_changed')
       return saved
     }
-    const canonical = canonicalSnapshot(input.activities)
+    const { canonical, activities } = parseCanonicalSnapshot(input.activities)
     if (Buffer.byteLength(canonical) > 25 * 1024 * 1024) throw new SharingError('payload_too_large')
     const fingerprint = digest(canonical)
     if (proof.fingerprint !== fingerprint) throw new SharingError('invalid_snapshot')
-    const topCity = await topRunningCity(JSON.parse(canonical))
-    const updatedAt = new Date().toISOString()
-    const body = `{"version":1,"updatedAt":${JSON.stringify(updatedAt)},"activities":${canonical}}`
-    const snapshotPath = await store.upload(input.athleteId, body)
-    Object.assign(next, {
+    const { snapshotPath, thumbnailPath, ...files } = await writeSnapshotFiles(store, input.athleteId, {
+      canonical,
+      activities,
+      fingerprint,
+    })
+    Object.assign(next, files, {
       active: true,
       slug: input.action === 'update' ? current.slug : input.slug,
       snapshotPath,
-      fingerprint,
-      topCity,
-      updatedAt,
-      activityCount: (input.activities as unknown[]).length,
+      thumbnailPath,
       displayName: input.displayName,
-      sizeBytes: Buffer.byteLength(body),
     })
     try {
       const saved = await store.commit(current, next)
@@ -105,6 +131,7 @@ export async function mutateShare(store: SharingStore, input: Mutation): Promise
       // DB/network failure the write may have committed; keep the private file.
       if (error instanceof SharingError || (error as { code?: string })?.code === '23505') {
         await store.discard(snapshotPath).catch(() => {})
+        if (thumbnailPath) await store.discard(thumbnailPath).catch(() => {})
       }
       throw error
     }
