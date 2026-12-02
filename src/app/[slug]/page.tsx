@@ -32,9 +32,16 @@ export async function generateMetadata({ params }: PageProps): Promise<Metadata>
   const { slug } = await params
   const row = await lookup(slug)
   if (!row) return { title: SITE_NAME }
+  const title = `${row.slug} · ${SITE_NAME}`
+  const description = `${row.displayName}'s map of ${row.activityCount} Strava activities`
+  const url = `/${row.slug}`
+  // Without images here, opengraph-image.tsx supplies og:image and X falls back to it.
   return {
-    title: SITE_NAME,
-    description: `${row.displayName}'s map of ${row.activityCount} Strava activities`,
+    title,
+    description,
+    alternates: { canonical: url },
+    openGraph: { type: 'website', url, title, description, siteName: SITE_NAME },
+    twitter: { card: 'summary_large_image', title, description },
   }
 }
 
