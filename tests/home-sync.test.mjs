@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { loadTs } from './load-ts.mjs'
+import { syncResponse } from './sync-response.mjs'
 
 function page(cached, share = { athleteId: '7', slug: 'owner', revision: '1', fingerprint: 'same' }) {
   const effects = []
@@ -115,17 +116,9 @@ test('a changed version downloads a complete library and updates its cached stam
   const sync = { version: '123:5', syncedAt: Date.now() }
   t.mock.method(globalThis, 'fetch', async (url) => {
     requests.push(url)
-    return Response.json(
-      url.endsWith('/status')
-        ? { ...status, version: '123:5' }
-        : {
-            athleteId: '7',
-            activities: [],
-            share: null,
-            snapshot: null,
-            sync,
-          },
-    )
+    return url.endsWith('/status')
+      ? Response.json({ ...status, version: '123:5' })
+      : syncResponse({ athleteId: '7', sync })
   })
   const home = page({ activities: [], sync: stamp })
   await home.start()

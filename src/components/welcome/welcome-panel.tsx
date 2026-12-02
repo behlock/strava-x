@@ -1,6 +1,5 @@
 'use client'
 
-import { usePathname } from 'next/navigation'
 import { Suspense, useRef } from 'react'
 import { ArrowRight, ArrowUpRight } from 'lucide-react'
 
@@ -22,8 +21,7 @@ const BUTTON_ICON = 'size-3.5 shrink-0'
 export function WelcomePanel({ open, onConnect }: WelcomePanelProps) {
   const dialogRef = useRef<HTMLDivElement>(null)
   const rootRef = useRef<HTMLDivElement>(null)
-  const pathname = usePathname()
-  const visible = open && pathname !== '/maps'
+  const visible = open
 
   // Focus starts on the dialog itself so no ring shows on open.
   useFocusTrap(dialogRef, { active: visible, initialFocus: dialogRef, modalRoot: rootRef })

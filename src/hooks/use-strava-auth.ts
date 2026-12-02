@@ -3,7 +3,6 @@
 import { useCallback, useEffect, useSyncExternalStore } from 'react'
 
 import { STRAVA_CONNECTED_COOKIE } from '@/lib/cookies'
-import { clearPublishedOwner } from '@/lib/published-owner'
 
 const REFRESH_SKEW_SECONDS = 60
 
@@ -49,7 +48,6 @@ let disconnectGeneration = 0
 function notifySessionChange(): void {
   if (!hasConnectedCookie()) {
     cachedToken = null
-    clearPublishedOwner()
   }
   for (const listener of sessionListeners) listener()
 }
@@ -142,7 +140,6 @@ export function useStravaAuth(): UseStravaAuth {
 
   const resolveAccessToken = useCallback(async (): Promise<AccessTokenResult> => {
     if (!hasConnectedCookie()) {
-      clearPublishedOwner()
       cachedToken = null
       return { status: 'unauthenticated' }
     }

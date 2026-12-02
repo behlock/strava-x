@@ -76,13 +76,16 @@ test('cancellation stops a blocked stream and cannot commit partial activity dat
   assert.equal(cancelled, true)
 })
 
-test('a completed empty library replaces history; buffered JSON remains compatible', async () => {
+test('a completed empty library replaces history; buffered JSON is rejected', async () => {
   const empty = await readActivitySync(response([start, complete(0)]), signal(), () => assert.fail())
   assert.deepEqual(empty.activities, [])
-  assert.deepEqual(await readActivitySync(Response.json(empty), signal(), () => assert.fail()), empty)
+  await assert.rejects(
+    readActivitySync(Response.json(empty), signal(), () => assert.fail()),
+    /sync_failed/,
+  )
 })
 
-test('streamed and buffered large IDs stay exact through sharing metadata and account guards', async () => {
+test('streamed large IDs stay exact through sharing metadata and account guards', async () => {
   const athleteId = '9223372036854775807'
   const metadata = {
     ...complete().result,
@@ -98,11 +101,14 @@ test('streamed and buffered large IDs stay exact through sharing metadata and ac
   assert.equal(result.athleteId, athleteId)
   assert.equal(result.snapshot.athleteId, athleteId)
   assert.equal(result.share.athleteId, athleteId)
-  assert.deepEqual(await readActivitySync(Response.json(result), signal(), () => assert.fail()), result)
   for (const field of ['share', 'snapshot']) {
-    const bad = { ...result, [field]: { ...result[field], athleteId: '9223372036854775806' } }
+    const bad = { ...metadata, [field]: { ...metadata[field], athleteId: '9223372036854775806' } }
     await assert.rejects(
-      readActivitySync(Response.json(bad), signal(), () => {}),
+      readActivitySync(
+        response([{ type: 'start', athleteId }, batch([activity]), { type: 'complete', count: 1, result: bad }]),
+        signal(),
+        () => {},
+      ),
       /sync_failed/,
     )
   }

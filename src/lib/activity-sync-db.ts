@@ -4,7 +4,7 @@ import { parseCanonicalSnapshot } from './share-snapshot'
 import { compareAndSwapShare, findShareByAthlete, queueBlobCleanup } from './sharing-db'
 import { digest } from './sharing-proof'
 import { writeSnapshotFiles } from './sharing-service'
-import { writePrivateSnapshot, writePrivateThumbnail } from './sharing-storage'
+import { writePrivateSnapshot } from './sharing-storage'
 import { webhookSubscriptionId } from './strava-webhook-config'
 
 const sql = () => neon(process.env.POSTGRES_URL || process.env.DATABASE_URL || '')
@@ -87,22 +87,18 @@ export async function recordActivityChange(
       DELETE FROM athlete_created_activities
       WHERE athlete_id IN (SELECT athlete_id FROM changed) AND created_at < now() - interval '25 hours'
     ), locked AS (
-      SELECT athlete_id, snapshot_path, thumbnail_path FROM map_shares
+      SELECT athlete_id, snapshot_path FROM map_shares
       WHERE athlete_id IN (SELECT athlete_id FROM changed) AND ${dropSnapshot}
       FOR UPDATE
     ), stopped AS (
       UPDATE map_shares AS shares SET active=CASE WHEN ${revoked} THEN false ELSE shares.active END,
-        revision=revision+1, snapshot_path=NULL, thumbnail_path=NULL,
+        revision=revision+1, snapshot_path=NULL,
         fingerprint=NULL, activity_count=0, size_bytes=0, updated_at=NULL
       FROM locked WHERE shares.athlete_id=locked.athlete_id
-      RETURNING locked.snapshot_path, locked.thumbnail_path, shares.revision, shares.active
-    ), cleanup_snapshot AS (
+      RETURNING locked.snapshot_path, shares.revision, shares.active
+    ), cleanup AS (
       INSERT INTO sharing_blob_cleanup (pathname, store)
       SELECT snapshot_path, 'private' FROM stopped WHERE snapshot_path IS NOT NULL AND NOT ${keepSnapshotFile}
-      ON CONFLICT DO NOTHING
-    ), cleanup_thumbnail AS (
-      INSERT INTO sharing_blob_cleanup (pathname, store)
-      SELECT thumbnail_path, 'private' FROM stopped WHERE thumbnail_path IS NOT NULL
       ON CONFLICT DO NOTHING
     )
     SELECT snapshot_path, revision::text AS revision, active FROM stopped
@@ -134,21 +130,18 @@ export async function rebuildWithoutActivity(
         (entry) => !(entry && typeof entry === 'object' && (entry as { id?: unknown }).id === activityId),
       ),
     )
-    const files = await writeSnapshotFiles(
-      { upload: writePrivateSnapshot, uploadThumbnail: writePrivateThumbnail },
-      athleteId,
-      { canonical, activities, fingerprint: digest(canonical) },
-    )
+    const files = await writeSnapshotFiles({ upload: writePrivateSnapshot }, athleteId, {
+      canonical,
+      activities,
+      fingerprint: digest(canonical),
+    })
     const saved = await compareAndSwapShare(current, {
       ...files,
       slug: current.slug,
       active: true,
       displayName: current.athlete_display_name,
     })
-    if (!saved) {
-      await queueBlobCleanup(files.snapshotPath).catch(() => {})
-      if (files.thumbnailPath) await queueBlobCleanup(files.thumbnailPath).catch(() => {})
-    }
+    if (!saved) await queueBlobCleanup(files.snapshotPath).catch(() => {})
   } catch {
     // Fail closed: leave the map unpublished.
   } finally {

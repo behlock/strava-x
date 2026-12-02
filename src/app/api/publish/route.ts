@@ -3,7 +3,7 @@ import { after, type NextRequest, NextResponse } from 'next/server'
 import { authenticateAthlete, enforceRateLimit, isAccessToken, jsonError, readBoundedBody } from '@/lib/api'
 import { compareAndSwapShare, ensureShare, queueBlobCleanup, shareState } from '@/lib/sharing-db'
 import { mutateShare, SharingError } from '@/lib/sharing-service'
-import { drainBlobCleanup, writePrivateSnapshot, writePrivateThumbnail } from '@/lib/sharing-storage'
+import { drainBlobCleanup, writePrivateSnapshot } from '@/lib/sharing-storage'
 import { validateSlug } from '@/lib/slug'
 import { athleteIdForJson } from '@/lib/strava-id'
 
@@ -47,7 +47,6 @@ async function mutate(req: NextRequest, stopping: boolean) {
         read: ensureShare,
         commit: compareAndSwapShare,
         upload: writePrivateSnapshot,
-        uploadThumbnail: writePrivateThumbnail,
         discard: queueBlobCleanup,
       },
       {

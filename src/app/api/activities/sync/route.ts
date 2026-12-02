@@ -16,13 +16,9 @@ export const maxDuration = 300
 // Beyond this, per-activity lookups cost more Strava quota than one full sync.
 const MAX_CREATED_LOOKUPS = 50
 
-function syncResultForJson<T extends Omit<ActivitySyncResult, 'activities'>>(
-  result: T,
-  omitSnapshotActivities = false,
-) {
+function syncResultForJson<T extends Omit<ActivitySyncResult, 'activities'>>(result: T) {
   // The stream already carries every activity; the client rebuilds snapshot.activities from batches.
-  const snapshot =
-    result.snapshot && omitSnapshotActivities ? { ...result.snapshot, activities: undefined } : result.snapshot
+  const snapshot = result.snapshot ? { ...result.snapshot, activities: undefined } : null
   return {
     ...athleteIdForJson(result),
     share: result.share ? athleteIdForJson(result.share) : null,
@@ -47,63 +43,50 @@ export async function POST(req: NextRequest) {
       : undefined
   const auth = await authenticateAthlete(accessToken)
   if (!auth.ok) return jsonError(auth.error, auth.status)
-  if (req.headers.get('Accept')?.includes('application/x-ndjson')) {
-    const abort = new AbortController()
-    const signal = AbortSignal.any([req.signal, abort.signal])
-    let cancelled = false
-    const encoder = new TextEncoder()
-    const stream = new ReadableStream<Uint8Array>({
-      async start(controller) {
-        const send = (event: ActivitySyncEvent) => {
-          const wire =
-            event.type === 'start'
-              ? athleteIdForJson(event)
-              : event.type === 'complete'
-                ? { ...event, result: syncResultForJson(event.result, true) }
-                : event
-          controller.enqueue(encoder.encode(JSON.stringify(wire) + '\n'))
-        }
-        try {
-          send({ type: 'start', athleteId: auth.athlete.athleteId })
-          const result = await syncLibrary(accessToken, auth.athlete.athleteId, signal, incremental, (batch) => {
-            signal.throwIfAborted()
-            send({ type: 'batch', activities: serializeActivities(batch) })
-          })
+  const abort = new AbortController()
+  const signal = AbortSignal.any([req.signal, abort.signal])
+  let cancelled = false
+  const encoder = new TextEncoder()
+  const stream = new ReadableStream<Uint8Array>({
+    async start(controller) {
+      const send = (event: ActivitySyncEvent) => {
+        const wire =
+          event.type === 'start'
+            ? athleteIdForJson(event)
+            : event.type === 'complete'
+              ? { ...event, result: syncResultForJson(event.result) }
+              : event
+        controller.enqueue(encoder.encode(JSON.stringify(wire) + '\n'))
+      }
+      try {
+        send({ type: 'start', athleteId: auth.athlete.athleteId })
+        const result = await syncLibrary(accessToken, auth.athlete.athleteId, signal, incremental, (batch) => {
           signal.throwIfAborted()
-          const { activities, ...metadata } = result
-          send({ type: 'complete', result: metadata, count: activities.length })
-        } catch (error) {
-          if (!cancelled) send({ type: 'error', error: syncErrorCode(error) })
-        } finally {
-          if (!cancelled) controller.close()
-        }
-      },
-      cancel() {
-        cancelled = true
-        abort.abort()
-      },
-    })
-    // Next.js strips Content-Encoding from route responses. Return plain JSON;
-    // no-transform keeps intermediaries from buffering the progressive batches.
-    return new Response(stream, {
-      headers: {
-        'Content-Type': 'application/x-ndjson',
-        'Cache-Control': 'private, no-store, no-transform',
-        'X-Accel-Buffering': 'no',
-      },
-    })
-  }
-  try {
-    const result = await syncLibrary(accessToken, auth.athlete.athleteId, req.signal, incremental)
-    const json = JSON.stringify(syncResultForJson(result))
-    // Keep large libraries streamed; the HTTP server owns transport compression.
-    const stream = new Blob([json]).stream()
-    return new Response(stream, {
-      headers: { 'Content-Type': 'application/json', 'Cache-Control': 'private, no-store' },
-    })
-  } catch (error) {
-    return jsonError(syncErrorCode(error), 502)
-  }
+          send({ type: 'batch', activities: serializeActivities(batch) })
+        })
+        signal.throwIfAborted()
+        const { count, ...metadata } = result
+        send({ type: 'complete', result: metadata, count })
+      } catch (error) {
+        if (!cancelled) send({ type: 'error', error: syncErrorCode(error) })
+      } finally {
+        if (!cancelled) controller.close()
+      }
+    },
+    cancel() {
+      cancelled = true
+      abort.abort()
+    },
+  })
+  // Next.js strips Content-Encoding from route responses. Return plain JSON;
+  // no-transform keeps intermediaries from buffering the progressive batches.
+  return new Response(stream, {
+    headers: {
+      'Content-Type': 'application/x-ndjson',
+      'Cache-Control': 'private, no-store, no-transform',
+      'X-Accel-Buffering': 'no',
+    },
+  })
 }
 
 function syncErrorCode(error: unknown): string {
@@ -119,7 +102,7 @@ async function syncLibrary(
   signal: AbortSignal,
   requested?: { after: number; since: string },
   onBatch?: (batch: Activity[]) => void,
-): Promise<ActivitySyncResult> {
+): Promise<Omit<ActivitySyncResult, 'activities'> & { count: number }> {
   const info = await getActivityVersionInfo(athleteId).catch(() => null)
   const version = info?.version ?? null
   // Any doubt about which activities were created since the cache means a full sync: a newer
@@ -182,7 +165,7 @@ async function syncLibrary(
   }
   return {
     athleteId,
-    activities: serializeActivities(activities),
+    count: activities.length,
     share,
     snapshot,
     sync: { version, syncedAt: Date.now(), fingerprint: snapshot?.fingerprint ?? null },

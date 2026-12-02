@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { loadTs } from './load-ts.mjs'
+import { syncResponse } from './sync-response.mjs'
 
 // Exercise asynchronous hook callbacks with isolated refs and observable setters.
 // These tests don't simulate rendering; they test the session/proof guards and
@@ -90,7 +91,7 @@ test('stop then re-publish fetches a new signed snapshot without reloading', asy
     requests.push({ url, body })
     if (url === '/api/publish/me') return Response.json(current)
     if (url === '/api/activities/sync') {
-      return Response.json({
+      return syncResponse({
         share: current,
         snapshot: { ...snapshot(), revision: current.revision, proof: 'fresh-proof' },
       })
@@ -124,7 +125,7 @@ test('an expired snapshot is refreshed before publishing', async (t) => {
   const requests = []
   t.mock.method(globalThis, 'fetch', async (url, options) => {
     requests.push(url)
-    if (url === '/api/activities/sync') return Response.json({ share: state(), snapshot: snapshot() })
+    if (url === '/api/activities/sync') return syncResponse({ share: state(), snapshot: snapshot() })
     assert.equal((await requestBody(options)).proof, 'test-proof')
     return Response.json(state(1, '1', 'owner'))
   })
@@ -149,7 +150,7 @@ test('disconnect during on-demand sync prevents publication and concurrent click
     assert.equal(url, '/api/activities/sync')
     started()
     await gate
-    return Response.json({ share: state(1, '1'), snapshot: { ...snapshot(), revision: '1' } })
+    return syncResponse({ share: state(1, '1'), snapshot: { ...snapshot(), revision: '1' } })
   })
   const pending = client.publish('owner')
   await ready
@@ -167,7 +168,7 @@ test('a changed revision or account during on-demand sync cannot silently re-pub
     t.mock.method(globalThis, 'fetch', async (url) => {
       if (url === '/api/publish/me') return Response.json(next)
       assert.equal(url, '/api/activities/sync')
-      return Response.json({
+      return syncResponse({
         share: next,
         snapshot: { ...snapshot(), athleteId: next.athleteId, revision: next.revision },
       })
@@ -185,7 +186,7 @@ test('failed on-demand sync can be retried without a reload', async (t) => {
     if (url === '/api/activities/sync') {
       return ++syncs === 1
         ? Response.json({ error: 'sync_failed' }, { status: 502 })
-        : Response.json({ share: state(), snapshot: snapshot() })
+        : syncResponse({ share: state(), snapshot: snapshot() })
     }
     return Response.json(state(1, '1', 'owner'))
   })

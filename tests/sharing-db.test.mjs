@@ -86,7 +86,6 @@ const write = (slug, path) => ({
   active: true,
   displayName: 'Test',
   snapshotPath: path,
-  thumbnailPath: null,
   fingerprint: path,
   activityCount: 1,
   sizeBytes: 10,
@@ -105,6 +104,7 @@ test(
     await query(readFileSync('db/003_safe_sharing.sql', 'utf8'))
     await query(readFileSync('db/006_map_gallery.sql', 'utf8'))
     await query(readFileSync('db/007_map_share_thumbnails.sql', 'utf8'))
+    await query(readFileSync('db/009_drop_map_share_thumbnails.sql', 'utf8'))
     const legacy = await db.findShareBySlug('legacy')
     assert.equal(legacy.snapshot_path, null)
     assert.equal((await db.cleanupCandidates())[0].store, 'legacy')
@@ -251,7 +251,6 @@ test(
       './private-blob': { readPrivateBlob: async (path) => Buffer.from(blobs.get(path)) },
       './sharing-storage': {
         writePrivateSnapshot: async (_id, body) => (blobs.set('scrub-after', body), 'scrub-after'),
-        writePrivateThumbnail: async () => 'scrub-after-thumb',
       },
     })
     const scrubbable = await db.compareAndSwapShare(await db.ensureShare(10), write('scrub-test', 'scrub-before'))
@@ -264,7 +263,6 @@ test(
     await rebuildDb.rebuildWithoutActivity(10, 'strava-1', dropped)
     const rebuilt = await db.findShareBySlug('scrub-test')
     assert.equal(rebuilt.snapshot_path, 'scrub-after')
-    assert.equal(rebuilt.thumbnail_path, 'scrub-after-thumb')
     assert.equal(rebuilt.activity_count, 1)
     assert.deepEqual(
       JSON.parse(blobs.get('scrub-after')).activities.map((activity) => activity.id),

@@ -19,7 +19,7 @@ export type ActivitySyncEvent =
   | { type: 'complete'; result: Omit<ActivitySyncResult, 'activities'>; count: number }
   | { type: 'error'; error: string }
 
-export function normalizeSyncResult<T extends Omit<ActivitySyncResult, 'activities'>>(value: T): T {
+function normalizeSyncResult<T extends Omit<ActivitySyncResult, 'activities'>>(value: T): T {
   const result = normalizeAthleteId(value)
   const share = result.share ? normalizeAthleteId(result.share) : null
   const snapshot = result.snapshot ? normalizeAthleteId(result.snapshot) : null
@@ -38,12 +38,8 @@ export async function readActivitySync(
     const body = await response.json().catch(() => null)
     throw new Error(body?.error ?? 'sync_failed')
   }
-  if (!response.headers.get('Content-Type')?.includes('application/x-ndjson')) {
-    const result = normalizeSyncResult((await response.json()) as ActivitySyncResult)
-    signal.throwIfAborted()
-    return result
-  }
-  if (!response.body) throw new Error('sync_failed')
+  if (!response.headers.get('Content-Type')?.includes('application/x-ndjson') || !response.body)
+    throw new Error('sync_failed')
   const reader = response.body.pipeThrough(new TextDecoderStream()).getReader()
   const activities = new Map<string, SerializedActivity>()
   let athleteId: string | undefined

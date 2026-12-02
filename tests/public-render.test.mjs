@@ -141,34 +141,7 @@ test('large manifests bind full precision comparisons to the same published revi
   live = { ...row, revision: 'b' }
   assert.equal((await s.serve(query)).status, 404)
 })
-
-test('static thumbnails are SVG, reuse storage, and are revoked with the map', async () => {
-  let live = row
-  const s = server({ readRow: async () => live })
-  const response = await s.serve('view=thumbnail')
-  assert.equal(response.status, 200)
-  assert.equal(response.headers.get('content-type'), 'image/svg+xml')
-  const svg = await response.text()
-  assert.match(svg, /<path d="M/)
-  assert.doesNotMatch(svg, /NaN|Infinity|<script/)
-  assert.equal((await s.serve('view=thumbnail')).status, 200)
-  assert.equal(s.reads(), 1)
-  live = null
-  assert.equal((await s.serve('view=thumbnail')).status, 404)
-})
-
-test('thumbnail access is rechecked after storage loading', async () => {
-  let live = row
-  const s = server({
-    readRow: async () => live,
-    onRead: () => {
-      live = null
-    },
-  })
-  assert.equal((await s.serve('view=thumbnail')).status, 404)
-})
-
-test('thumbnail preparation bounds concurrent downloads while cached previews stay available', async () => {
+test('snapshot preparation bounds concurrent downloads while cached maps stay available', async () => {
   const releases = []
   const { servePublicRender } = loadTs('src/lib/public-render-server.ts', {
     './sharing-db': { findShareBySlug: async (slug) => ({ ...row, snapshot_path: `private/${slug}` }) },
@@ -181,7 +154,7 @@ test('thumbnail preparation bounds concurrent downloads while cached previews st
       },
     },
   })
-  const query = new URLSearchParams('view=thumbnail')
+  const query = new URLSearchParams('view=render')
   assert.equal((await servePublicRender('cached', query)).status, 200)
   const inFlight = Array.from({ length: 4 }, (_, i) => servePublicRender(`pending-${i}`, query))
   await new Promise((resolve) => setImmediate(resolve))
@@ -190,35 +163,4 @@ test('thumbnail preparation bounds concurrent downloads while cached previews st
   assert.equal((await servePublicRender('cached', query)).status, 200)
   releases.forEach((release) => release())
   assert.ok((await Promise.all(inFlight)).every((response) => response.status === 200))
-})
-
-test('pre-rendered thumbnails skip snapshot downloads, retheme for dark mode, and use one DB read when cached', async () => {
-  let dbReads = 0
-  const blobReads = []
-  const lightSvg = '<svg><g stroke="#555555"><path d="M0,0L1,1"/></g></svg>'
-  const { servePublicRender } = loadTs('src/lib/public-render-server.ts', {
-    './sharing-db': {
-      findShareBySlug: async () => {
-        dbReads++
-        return { ...row, thumbnail_path: 'thumbnails/1/abc.svg' }
-      },
-    },
-    './local-map': { loadLocalMap: async () => null },
-    './sharing-storage': {
-      readPrivateSnapshot: async (path) => {
-        blobReads.push(path)
-        return { statusCode: 200, stream: new Blob([lightSvg]).stream() }
-      },
-    },
-  })
-  const first = await servePublicRender('owner', new URLSearchParams('view=thumbnail&theme=dark'))
-  assert.equal(first.status, 200)
-  assert.match(await first.text(), /stroke="#C2C2C2"/)
-  assert.deepEqual(blobReads, ['thumbnails/1/abc.svg'])
-  assert.equal(dbReads, 2, 'cold storage read checks live access before and after I/O')
-  const second = await servePublicRender('owner', new URLSearchParams('view=thumbnail&theme=light'))
-  assert.equal(second.status, 200)
-  assert.match(await second.text(), /stroke="#555555"/)
-  assert.equal(blobReads.length, 1, 'warm thumbnail cache reuses SVG without another blob read')
-  assert.equal(dbReads, 3, 'warm cache hit needs only one live access DB check')
 })

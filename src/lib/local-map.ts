@@ -11,9 +11,22 @@ interface LocalMap {
 
 const localCache = new Map<string, { signature: string; payload: LocalMap }>()
 
-/** Opt-in, gitignored snapshots for local development. Never served on Vercel or in production. */
+// Opt-in, gitignored snapshots for local development. Never served on Vercel or in production.
+const enabled = () => process.env.NODE_ENV === 'development' && !process.env.VERCEL
+
+/** `.local-maps/index.json` rows, or null to fall back to the database. */
+export async function readLocalMapIndex<T extends { slug: string }>(): Promise<T[] | null> {
+  if (!enabled()) return null
+  try {
+    return JSON.parse(await readFile(join(process.cwd(), '.local-maps/index.json'), 'utf8'))
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null
+    throw error
+  }
+}
+
 export async function loadLocalMap(slug: string): Promise<LocalMap | null> {
-  if (process.env.NODE_ENV !== 'development' || process.env.VERCEL) return null
+  if (!enabled()) return null
   const checked = validateSlug(slug)
   if (!checked.ok) return null
   try {

@@ -1,6 +1,7 @@
 import { loadActivities } from '@/lib/activities-db'
-import { deserializeActivities, type SerializedActivity } from '@/lib/activities-serialize'
+import { deserializeActivities } from '@/lib/activities-serialize'
 import { isActivityCacheFresh, type ActivitySyncStatus } from '@/lib/activity-sync'
+import { readActivitySync } from '@/lib/activity-sync-stream'
 import type { Activity } from '@/models/activity'
 import { normalizeAthleteId } from './strava-id'
 
@@ -25,13 +26,7 @@ export async function loadComparisonActivities(
     if (cached && isActivityCacheFresh(cached.sync, status)) return cached.activities
   }
   if (cacheOnly) throw new Error('comparison_not_cached')
-  const response = await fetch('/api/activities/sync', options)
-  if (!response.ok) {
-    const body = await response.json().catch(() => null)
-    throw new Error(body?.error ?? 'sync_failed')
-  }
-  const result = normalizeAthleteId((await response.json()) as { athleteId: string; activities: SerializedActivity[] })
-  signal.throwIfAborted()
+  const result = await readActivitySync(await fetch('/api/activities/sync', options), signal, () => {})
   if (status && result.athleteId !== status.athleteId) throw new Error('strava_unauthorized')
   return deserializeActivities(result.activities)
 }

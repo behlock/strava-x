@@ -4,6 +4,7 @@ import { loadTs } from './load-ts.mjs'
 
 process.env.STRAVA_CLIENT_SECRET = 'isolated-test-secret'
 const { digest } = loadTs('src/lib/sharing-proof.ts')
+const { readActivitySync } = loadTs('src/lib/activity-sync-stream.ts')
 const api = {
   authenticateAthlete: async () => ({ ok: true, athlete: { athleteId: 7 } }),
   enforceRateLimit: () => null,
@@ -116,8 +117,8 @@ test('incremental sync needs a cache past the last non-create change and fetches
     assert.ok(pages().length && pages().every((url) => !url.searchParams.has('after')))
   }
 })
-async function decoded(response) {
-  return response.json()
+function decoded(response) {
+  return readActivitySync(response, new AbortController().signal, () => {})
 }
 
 test(
@@ -233,9 +234,7 @@ test('failure on a later page returns no partial snapshot or publishable proof',
       ? Response.json(Array.from({ length: 200 }, (_, i) => item(i + 1)))
       : new Response(null, { status: 401 }),
   )
-  const response = await syncRoute()(request())
-  assert.equal(response.status, 502)
-  assert.deepEqual(await response.json(), { error: 'strava_unauthorized' })
+  await assert.rejects(decoded(await syncRoute()(request())), /strava_unauthorized/)
   assert.equal(calls, 4)
 })
 test('successful empty sync yields a valid empty snapshot instead of retaining old routes', async (t) => {
@@ -339,7 +338,7 @@ test('missing sharing tables do not block personal sync or issue a publishable p
   const response = await POST(request())
   assert.equal(response.status, 200)
   const result = await decoded(response)
-  assert.equal(result.athleteId, 7)
+  assert.equal(result.athleteId, '7')
   assert.equal(result.activities.length, 2)
   assert.equal(result.activities[1].visibility, 'only_me')
   assert.equal(result.share, null)
@@ -362,9 +361,7 @@ test('failed personal sync without a sharing database still returns no partial l
       },
     },
   })
-  const response = await POST(request())
-  assert.equal(response.status, 502)
-  assert.deepEqual(await response.json(), { error: 'strava_unauthorized' })
+  await assert.rejects(decoded(await POST(request())), /strava_unauthorized/)
 })
 test('sharing status returns a controlled service error when the database is unavailable', async () => {
   const { POST } = loadTs('src/app/api/publish/me/route.ts', {

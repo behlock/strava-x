@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { loadTs } from './load-ts.mjs'
+import { syncResponse } from './sync-response.mjs'
 
 const signal = () => new AbortController().signal
 const status = { athleteId: 42, version: 'current', webhooksActive: true }
@@ -30,14 +31,9 @@ test('stale caches sync completely and never write to a public map or browser ca
   const requests = []
   t.mock.method(globalThis, 'fetch', async (url) => {
     requests.push(url)
-    return Response.json(
-      url.endsWith('status')
-        ? status
-        : {
-            athleteId: 42,
-            activities: [{ id: 'new', date: '2026-01-01' }],
-          },
-    )
+    return url.endsWith('status')
+      ? Response.json(status)
+      : syncResponse({ athleteId: 42, activities: [{ id: 'new', date: '2026-01-01' }] })
   })
   const load = loader(async () => ({ activities: [{ id: 'old' }], sync: { ...fresh, version: 'old' } }))
   const activities = await load('token', signal())
@@ -61,7 +57,7 @@ test('a failed sync is an error rather than an empty overlap result', async (t) 
 
 test('account changes during sync and cancellation while restoring discard the result', async (t) => {
   t.mock.method(globalThis, 'fetch', async (url) =>
-    Response.json(url.endsWith('status') ? status : { athleteId: 7, activities: [] }),
+    url.endsWith('status') ? Response.json(status) : syncResponse({ athleteId: 7 }),
   )
   await assert.rejects(loader(async () => null)('token', signal()), /strava_unauthorized/)
   const controller = new AbortController()

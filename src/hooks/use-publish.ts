@@ -2,8 +2,8 @@
 
 import { useCallback, useRef, useState } from 'react'
 import { validateSlug } from '@/lib/slug'
+import { readActivitySync } from '@/lib/activity-sync-stream'
 import type { ShareState, VerifiedSnapshot } from '@/lib/share-snapshot'
-import { clearPublishedOwner, getPublishedOwnerEpoch, rememberPublishedOwner } from '@/lib/published-owner'
 import { normalizeAthleteId } from '@/lib/strava-id'
 
 const PUBLISH_ERRORS = [
@@ -46,15 +46,13 @@ export function usePublish({ getAccessToken }: { getAccessToken: () => Promise<s
   const snapshot = useRef<VerifiedSnapshot | null>(null)
   const generation = useRef(0)
   const writing = useRef(false)
-  const acceptState = useCallback((next: ShareState, ownerEpoch: number) => {
+  const acceptState = useCallback((next: ShareState) => {
     state.current = next
     setCurrentSlug(next.slug)
-    rememberPublishedOwner(next, ownerEpoch)
   }, [])
   const refreshCurrentSlug = useCallback(
     async (signal?: AbortSignal) => {
       const version = generation.current
-      const ownerEpoch = getPublishedOwnerEpoch()
       const token = await getAccessToken()
       if (!token || signal?.aborted) return
       const res = await fetch('/api/publish/me', {
@@ -70,7 +68,7 @@ export function usePublish({ getAccessToken }: { getAccessToken: () => Promise<s
       if (state.current?.athleteId === next.athleteId && BigInt(next.revision) < BigInt(state.current.revision)) return
       if (snapshot.current?.athleteId !== next.athleteId || snapshot.current?.revision !== next.revision)
         snapshot.current = null
-      acceptState(next, ownerEpoch)
+      acceptState(next)
       return next
     },
     [getAccessToken, acceptState],
@@ -89,7 +87,6 @@ export function usePublish({ getAccessToken }: { getAccessToken: () => Promise<s
       if (signal?.aborted) return { error: 'cancelled' }
       writing.current = true
       const version = ++generation.current
-      const ownerEpoch = getPublishedOwnerEpoch()
       setIsPublishing(true)
       try {
         const accessToken = await getAccessToken()
@@ -108,13 +105,11 @@ export function usePublish({ getAccessToken }: { getAccessToken: () => Promise<s
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ accessToken }),
           })
+          const result = await readActivitySync(response, signal ?? new AbortController().signal, () => {}).catch(
+            () => null,
+          )
           if (signal?.aborted || version !== generation.current) return { error: 'cancelled' }
-          if (!response.ok) return { error: 'sync_required' }
-          const result = (await response.json()) as { snapshot: VerifiedSnapshot | null; share: ShareState | null }
-          if (signal?.aborted || version !== generation.current) return { error: 'cancelled' }
-          if (!result.share || !result.snapshot) return { error: 'sync_required' }
-          result.share = normalizeAthleteId(result.share)
-          result.snapshot = normalizeAthleteId(result.snapshot)
+          if (!result?.share || !result.snapshot) return { error: 'sync_required' }
           if (
             result.share.athleteId !== before.athleteId ||
             result.share.revision !== before.revision ||
@@ -161,7 +156,7 @@ export function usePublish({ getAccessToken }: { getAccessToken: () => Promise<s
         }
         const next = normalizeAthleteId((await res.json()) as PublishResult)
         if (!signal?.aborted && version === generation.current) {
-          acceptState(next, ownerEpoch)
+          acceptState(next)
           // A proof is bound to exactly one revision, never rebase it silently.
           if (next.revision !== before.revision) snapshot.current = null
         }
@@ -210,7 +205,6 @@ export function usePublish({ getAccessToken }: { getAccessToken: () => Promise<s
     snapshot.current = null
     state.current = null
     setCurrentSlug(null)
-    clearPublishedOwner()
   }, [])
   const beginSync = useCallback(() => {
     snapshot.current = null
@@ -222,7 +216,7 @@ export function usePublish({ getAccessToken }: { getAccessToken: () => Promise<s
       verified = normalizeAthleteId(verified)
       next = normalizeAthleteId(next)
       if (state.current?.athleteId === next.athleteId && BigInt(state.current.revision) > BigInt(next.revision)) return
-      acceptState(next, getPublishedOwnerEpoch())
+      acceptState(next)
       snapshot.current = verified
       if (!next.slug) return
       return mutate('update', undefined, signal)

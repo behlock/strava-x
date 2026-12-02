@@ -63,11 +63,12 @@ async function serve(t, fetchAllActivities) {
     })
 }
 
-test('buffered sync is readable JSON after Next sends it over HTTP', { timeout: 5000 }, async (t) => {
+test('sync streams NDJSON through Next even when the client asks for JSON', { timeout: 5000 }, async (t) => {
   const request = await serve(t, async (_token, { onBatch }) => onBatch([activity]))
   const response = await request('application/json')
   assert.equal(response.status, 200)
-  const result = await readActivitySync(response, new AbortController().signal, () => assert.fail())
+  assert.equal(response.headers.get('content-type'), 'application/x-ndjson')
+  const result = await readActivitySync(response, new AbortController().signal, () => {})
   assert.equal(result.athleteId, athleteId)
   assert.equal(result.activities[0].id, activity.id)
 })

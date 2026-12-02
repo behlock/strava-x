@@ -55,7 +55,7 @@ export const metadata: Metadata = {
   manifest: '/site.webmanifest',
 }
 
-export default function RootLayout({ children, modal }: { children: React.ReactNode; modal?: React.ReactNode }) {
+export default function RootLayout({ children }: { children: React.ReactNode }) {
   preconnect('https://api.mapbox.com', { crossOrigin: 'anonymous' })
   return (
     <html lang="en" className={jetbrainsMono.variable} suppressHydrationWarning>
@@ -64,7 +64,6 @@ export default function RootLayout({ children, modal }: { children: React.ReactN
           <BrowserTheme />
           {config.STATS_TRACKING_URL && <Script src={config.STATS_TRACKING_URL} crossOrigin="anonymous" />}
           {children}
-          {modal}
         </ThemeProvider>
       </body>
     </html>
