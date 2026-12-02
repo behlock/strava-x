@@ -77,6 +77,48 @@ async function assetFor(path: string): Promise<{ asset: Asset; fromCache: boolea
   return { asset: await request, fromCache: false }
 }
 const TILE_OPTIONS = { maxZoom: 16, indexMaxZoom: 5, indexMaxPoints: 50_000, tolerance: 2, buffer: 256 }
+type Opened = { asset: Asset; local: boolean; revision: string; current: () => Promise<boolean> }
+async function open(slug: string, revision: string | null): Promise<Opened | number> {
+  const local = await loadLocalMap(slug)
+  const row = local ? null : await findShareBySlug(slug)
+  if (!local && !row?.snapshot_path) return 404
+  const current = local ? 'local' : row!.revision
+  if (revision !== null && revision !== current) return 404
+  if (local) {
+    const hit = localAssets.get(local)
+    const asset = hit && hit.expires > Date.now() ? hit : prepare(local, JSON.stringify(local).length)
+    localAssets.set(local, asset)
+    return { asset, local: true, revision: current, current: async () => true }
+  }
+  const { asset, fromCache } = await assetFor(row!.snapshot_path!)
+  return {
+    asset,
+    local: false,
+    revision: current,
+    // Recheck after storage I/O so revocation/reassignment during the wait fails closed.
+    // Warm in-memory cache hits already passed the live findShareBySlug gate above.
+    current: async () => {
+      if (fromCache) return true
+      const now = await findShareBySlug(slug)
+      return (
+        !!now &&
+        now.athlete_id === row!.athlete_id &&
+        now.revision === row!.revision &&
+        now.snapshot_path === row!.snapshot_path
+      )
+    },
+  }
+}
+/** Full-resolution activities behind the same live gate as the map, or the status to fail with. */
+export async function publicActivities(slug: string): Promise<PublicSnapshot['activities'] | number> {
+  try {
+    const opened = await open(slug, null)
+    if (typeof opened === 'number') return opened
+    return (await opened.current()) ? opened.asset.payload.activities : 404
+  } catch {
+    return 503
+  }
+}
 export async function servePublicRender(slug: string, query: URLSearchParams): Promise<Response> {
   try {
     const tile = query.get('tile')
@@ -93,26 +135,12 @@ export async function servePublicRender(slug: string, query: URLSearchParams): P
         numbers[2] >= 2 ** numbers[0])
     )
       return new Response(null, { status: 400, headers: PUBLIC_HEADERS })
-    const local = await loadLocalMap(slug)
-    const row = local ? null : await findShareBySlug(slug)
-    if (!local && !row?.snapshot_path) return new Response(null, { status: 404, headers: PUBLIC_HEADERS })
-    const revision = local ? 'local' : row!.revision
-    if (query.has('revision') && query.get('revision') !== revision)
-      return new Response(null, { status: 404, headers: PUBLIC_HEADERS })
+    const opened = await open(slug, query.get('revision'))
+    if (typeof opened === 'number') return new Response(null, { status: opened, headers: PUBLIC_HEADERS })
+    const { asset, local, revision } = opened
 
     let body: string | Uint8Array
     let contentType = 'application/json'
-    let performedStorageIo = false
-    let asset: Asset
-    if (local) {
-      const hit = localAssets.get(local)
-      asset = hit && hit.expires > Date.now() ? hit : prepare(local, JSON.stringify(local).length)
-      localAssets.set(local, asset)
-    } else {
-      const loaded = await assetFor(row!.snapshot_path!)
-      asset = loaded.asset
-      performedStorageIo = !loaded.fromCache
-    }
     if (numbers) {
       if (asset.estimatedBytes > LIMIT) throw new Error('snapshot_too_large')
       // Tiles are no-store so revocation is immediate, which makes this the only tile cache.
@@ -159,18 +187,7 @@ export async function servePublicRender(slug: string, query: URLSearchParams): P
           : {}),
       })
     }
-    // Recheck after storage I/O so revocation/reassignment during the wait fails closed.
-    // Warm in-memory cache hits already passed the live findShareBySlug gate above.
-    if (!local && performedStorageIo) {
-      const current = await findShareBySlug(slug)
-      if (
-        !current ||
-        current.athlete_id !== row!.athlete_id ||
-        current.revision !== row!.revision ||
-        current.snapshot_path !== row!.snapshot_path
-      )
-        return new Response(null, { status: 404, headers: PUBLIC_HEADERS })
-    }
+    if (!(await opened.current())) return new Response(null, { status: 404, headers: PUBLIC_HEADERS })
     const bytes = typeof body === 'string' ? new TextEncoder().encode(body) : body
     let offset = 0
     const stream = new ReadableStream<Uint8Array>({

@@ -26,7 +26,7 @@ function server({
   mocks = {},
 } = {}) {
   let reads = 0
-  const { servePublicRender } = loadTs('src/lib/public-render-server.ts', {
+  const { servePublicRender, publicActivities } = loadTs('src/lib/public-render-server.ts', {
     './sharing-db': { findShareBySlug: readRow },
     './local-map': { loadLocalMap: async () => null },
     './sharing-storage': {
@@ -40,6 +40,7 @@ function server({
   })
   return {
     serve: (query = 'view=render') => servePublicRender('owner', new URLSearchParams(query)),
+    full: () => publicActivities('owner'),
     reads: () => reads,
   }
 }
@@ -140,6 +141,27 @@ test('large manifests bind full precision comparisons to the same published revi
   const query = new URL(manifest.fullUrl, 'http://localhost').search.slice(1)
   live = { ...row, revision: 'b' }
   assert.equal((await s.serve(query)).status, 404)
+})
+test('server-side previews get full geometry from the shared cache behind the same live gate', async () => {
+  let live = row
+  const activities = [route()]
+  const s = server({ payload: { version: 1, activities }, readRow: async () => live })
+  assert.equal((await s.full())[0].feature.geometry.coordinates.length, 100_001)
+  assert.ok((await (await s.serve()).json()).activities[0].feature.geometry.coordinates.length < 45)
+  assert.equal(s.reads(), 1)
+  live = null
+  assert.equal(await s.full(), 404)
+  for (const replacement of [null, { ...row, revision: 'b' }]) {
+    live = row
+    const racing = server({
+      readRow: async () => live,
+      onRead: () => {
+        live = replacement
+      },
+    })
+    assert.equal(await racing.full(), 404)
+  }
+  assert.equal(await server({ readRow: async () => Promise.reject(new Error('down')) }).full(), 503)
 })
 test('snapshot preparation bounds concurrent downloads while cached maps stay available', async () => {
   const releases = []

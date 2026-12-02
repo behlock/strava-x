@@ -5,7 +5,7 @@ import { notFound } from 'next/navigation'
 
 import { PublicMapView } from '@/components/public-map-view'
 import { findShareBySlug } from '@/lib/sharing-db'
-import { SITE_NAME } from '@/lib/site'
+import { SITE_DESCRIPTION, SITE_NAME } from '@/lib/site'
 import { validateSlug } from '@/lib/slug'
 import { loadLocalMap } from '@/lib/local-map'
 
@@ -21,11 +21,9 @@ const lookup = cache(async (rawSlug: string) => {
   const result = validateSlug(rawSlug)
   if (!result.ok) return null
   const local = await loadLocalMap(result.slug)
-  if (local) return { slug: result.slug, displayName: result.slug, activityCount: local.activities.length }
+  if (local) return { slug: result.slug }
   const row = await findShareBySlug(result.slug)
-  return row?.snapshot_path
-    ? { slug: row.slug, displayName: row.athlete_display_name ?? row.slug, activityCount: row.activity_count }
-    : null
+  return row?.snapshot_path ? { slug: row.slug } : null
 })
 
 export async function generateMetadata({ params }: PageProps): Promise<Metadata> {
@@ -33,7 +31,7 @@ export async function generateMetadata({ params }: PageProps): Promise<Metadata>
   const row = await lookup(slug)
   if (!row) return { title: SITE_NAME }
   const title = `${row.slug} · ${SITE_NAME}`
-  const description = `${row.displayName}'s map of ${row.activityCount} Strava activities`
+  const description = SITE_DESCRIPTION
   const url = `/${row.slug}`
   // Without images here, opengraph-image.tsx supplies og:image and X falls back to it.
   return {

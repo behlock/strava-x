@@ -2,7 +2,8 @@ import { routeColor } from './route-paint'
 import type { SerializedActivity } from './activities-serialize'
 
 const WINDOW_KM = 24
-const MAX_VERTICES = 60_000
+const MAX_VERTICES = 120_000
+const MIN_SEGMENT_PX = 1.5
 
 /** Routes around the busiest start area as an SVG; null when nothing falls inside it. */
 export function renderRoutePreview(activities: SerializedActivity[], width: number, height: number): string | null {
@@ -31,21 +32,23 @@ export function renderRoutePreview(activities: SerializedActivity[], width: numb
   ]
   const paths: string[] = []
   let vertices = 0
-  const stride = Math.max(1, Math.ceil(activities.length / 800))
-  for (let a = 0; a < activities.length && vertices < MAX_VERTICES; a += stride) {
+  for (let a = 0; a < activities.length && vertices < MAX_VERTICES; a++) {
     const coordinates = activities[a].feature?.geometry.coordinates
     if (!coordinates?.length) continue
     let d = ''
     let penDown = false
-    const step = Math.max(1, Math.ceil(coordinates.length / 200))
-    for (let i = 0; i < coordinates.length && vertices < MAX_VERTICES; i += step) {
+    let last = [NaN, NaN]
+    for (let i = 0; i < coordinates.length && vertices < MAX_VERTICES; i++) {
       const [x, y] = valid(coordinates[i]) ? project(coordinates[i]) : [NaN, NaN]
       if (!(x >= -margin && x <= width + margin && y >= -margin && y <= height + margin)) {
         penDown = false
         continue
       }
+      // Sub-pixel moves are invisible; the last point is kept so routes end where they should.
+      if (penDown && Math.hypot(x - last[0], y - last[1]) < MIN_SEGMENT_PX && i < coordinates.length - 1) continue
       d += `${penDown ? 'L' : 'M'}${x.toFixed(1)},${y.toFixed(1)}`
       penDown = true
+      last = [x, y]
       vertices++
     }
     if (d.includes('L')) paths.push(`<path d="${d}"/>`)

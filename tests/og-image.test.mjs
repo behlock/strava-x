@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { createRequire } from 'node:module'
 import test from 'node:test'
 import { loadTs } from './load-ts.mjs'
 
@@ -30,23 +31,37 @@ test('previews frame the busiest area and skip empty, malformed or distant route
 })
 
 test('the Open Graph image follows public map access, so a stopped share stops serving', async () => {
-  let render = () => new Response(null, { status: 404 })
+  const { ImageResponse } = createRequire(import.meta.url)('next/og')
+  let render = () => 404,
+    renders = 0
   const { default: Image } = loadTs('src/app/[slug]/opengraph-image.tsx', {
-    '@/lib/public-render-server': { servePublicRender: async (...args) => render(...args) },
+    '@/lib/public-render-server': { publicActivities: async (slug) => render(slug) },
+    'next/og': {
+      ImageResponse: class extends ImageResponse {
+        constructor(...args) {
+          super(...args)
+          renders++
+        }
+      },
+    },
   })
   const image = (slug) => Image({ params: Promise.resolve({ slug }) })
   const missing = await image('owner')
   assert.equal(missing.status, 404)
   assert.match(missing.headers.get('cache-control'), /no-store/)
   assert.equal((await image('API')).status, 404, 'reserved slugs never reach storage')
-  render = (slug, query) => {
-    assert.equal(slug, 'owner')
-    assert.equal(query.get('view'), 'render')
-    return Response.json({ version: 1, activities: [line(home)] })
-  }
+  const snapshot = [line(home)]
+  render = (slug) => (slug === 'owner' || slug === 'renamed' ? snapshot : 404)
   const served = await image('owner')
   assert.equal(served.status, 200)
   assert.equal(served.headers.get('content-type'), 'image/png')
   assert.match(served.headers.get('cache-control'), /no-store/)
-  assert.deepEqual([...new Uint8Array(await served.arrayBuffer()).slice(1, 4)], [0x50, 0x4e, 0x47])
+  const png = new Uint8Array(await served.arrayBuffer())
+  assert.deepEqual([...png.slice(1, 4)], [0x50, 0x4e, 0x47])
+  assert.deepEqual(new Uint8Array(await (await image('owner')).arrayBuffer()), png)
+  assert.equal(renders, 1, 'repeat hits on the same snapshot reuse the PNG')
+  assert.equal((await image('renamed')).status, 200)
+  assert.equal(renders, 2, 'the slug is drawn into the image, so a rename re-renders')
+  render = () => 404
+  assert.equal((await image('owner')).status, 404, 'a cached PNG never outlives the share')
 })
