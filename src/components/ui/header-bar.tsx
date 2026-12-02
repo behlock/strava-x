@@ -1,8 +1,7 @@
 'use client'
 
 import { type ButtonHTMLAttributes, type ReactNode, type Ref, useContext } from 'react'
-import { ExploreButton } from './explore-button'
-import { Compass, ArrowRight, PanelLeft } from 'lucide-react'
+import { ArrowRight, PanelLeft } from 'lucide-react'
 
 import { cn } from '@/lib/utils'
 import { Tooltip, type TooltipAlign } from './tooltip'
@@ -95,12 +94,6 @@ export function HeaderBar({
       )}
       <div className="flex shrink-0 items-center gap-3">
         {children}
-        {/* Community directory (/maps) is parked for now; explore opens a random published map. */}
-        <Tooltip text="explore">
-          <ExploreButton className="mobile-touch-target inline-flex size-9 shrink-0 items-center justify-center rounded-lg floating-control focus-ring md:size-[35px]">
-            <Compass className="size-4" aria-hidden="true" />
-          </ExploreButton>
-        </Tooltip>
         {onConnect && (
           <button
             type="button"

@@ -1,9 +1,8 @@
 'use client'
 
 import { Suspense, useRef } from 'react'
-import { ArrowRight, ArrowUpRight } from 'lucide-react'
+import { ArrowRight } from 'lucide-react'
 
-import { ExploreButton } from '@/components/ui/explore-button'
 import { StravaAuthError } from '@/components/ui/strava-auth-error'
 import { cn } from '@/lib/utils'
 import { SITE_NAME } from '@/lib/site'
@@ -55,7 +54,7 @@ export function WelcomePanel({ open, onConnect }: WelcomePanelProps) {
           <StravaAuthError />
         </Suspense>
 
-        <div className="flex flex-col gap-2">
+        <div className="flex">
           <button
             type="button"
             onClick={onConnect}
@@ -64,11 +63,6 @@ export function WelcomePanel({ open, onConnect }: WelcomePanelProps) {
             <ArrowRight className={BUTTON_ICON} aria-hidden="true" />
             connect your strava
           </button>
-          {/* Keep the community directory code available for a future launch. */}
-          <ExploreButton className={cn(BUTTON, 'border-panel-border hover:border-foreground hover:bg-foreground/5')}>
-            <ArrowUpRight className={BUTTON_ICON} aria-hidden="true" />
-            <span className="flex-1">explore</span>
-          </ExploreButton>
         </div>
       </div>
     </div>
